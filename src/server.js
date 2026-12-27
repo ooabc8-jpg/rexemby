@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.10';
+const APP_VERSION = '0.7.11';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -3840,15 +3840,13 @@ async function render(){
       +'</tbody></table></div>';
     h+='<div class="card"><h3><span class="bar"></span>模块状态</h3><p class="hint">共 '+S.modules.length+' 个模块，启停与参数在「模块管理」里改。</p><div class="mods">'
       +S.modules.map((m,i)=>'<div class="mod"><div class="modhead">'+modIcon(m,i)+'<div class="tt"><b>'+esc(m.title)+'</b><span>'+esc(m.id)+' · v'+esc(m.version)+'</span></div></div>'
-        +'<div class="badges"><span class="badge gray">'+esc(ctLabel(m.contentType))+'</span>'
-        +(m.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div></div>').join('')
+        +'</div>').join('')
       +'</div></div>';
   }
   if(tab==='modules'){
     h+='<div class="mods">'+S.modules.map((mod,i)=>{
       let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b>'+esc(mod.title)+'</b><span>'+esc(mod.id)+' · v'+esc(mod.version)+'</span></div>'
         +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+'><i></i></label></div>';
-      c+='<div class="badges"><span class="badge">'+esc(ctLabel(mod.contentType))+'</span>'+(mod.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div>';
       {
         c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
         for(const p of mod.globalParams){
