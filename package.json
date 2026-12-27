@@ -1,0 +1,15 @@
+{
+  "description": "RexEmby 音乐版：Rex 音乐/有声书/播客模块伪装成 Emby 服务器",
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "main": "src/server.js",
+  "name": "rexemby",
+  "scripts": {
+    "probe": "node test/probe-music.js",
+    "start": "node src/server.js",
+    "test": "node test/e2e.js"
+  },
+  "version": "0.3.0"
+}

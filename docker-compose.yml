@@ -1,0 +1,15 @@
+services:
+  rexemby:
+    build: .
+    container_name: rexemby
+    restart: unless-stopped
+    ports:
+      - "8097:8097"
+    environment:
+      TZ: Asia/Shanghai
+      # PANEL_PASSWORD: "改成你自己的面板密码"
+    volumes:
+      - ./:/app
+      - ./data:/data
+    working_dir: /app
+    command: node src/server.js
