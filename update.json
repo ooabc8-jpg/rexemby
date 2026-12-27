@@ -1,5 +1,5 @@
 {
-  "version": "0.4.3",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.3/rexemby-v0.4.3.tgz",
-  "notes": "账号页：删除按钮点选账号后才出现；加号改为「添加账号」按钮放在保存账号旁。"
+  "version": "0.4.4",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.4/rexemby-v0.4.4.tgz",
+  "notes": "预加载修复：stream 播放时触发下一首预解析，统计落盘重启不清零。"
 }
