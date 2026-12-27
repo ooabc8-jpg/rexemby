@@ -1,5 +1,5 @@
 {
-  "version": "0.7.3",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.3/rexemby-v0.7.3.tgz",
-  "notes": "有声书点开为空修复：详情与列表 libraryId 统一平台库、展开字段补全真实 ABS 格式、慢章节超时先回已知章节。"
+  "version": "0.7.4",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.4/rexemby-v0.7.4.tgz",
+  "notes": "有声书详情严格解码修复：补 missingParts、audioFile.invalid、track.ino 等真实 ABS 必填字段，contentUrl 改 ino 格式。"
 }

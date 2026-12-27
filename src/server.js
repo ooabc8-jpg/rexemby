@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.3';
+const APP_VERSION = '0.7.4';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1968,10 +1968,24 @@ function absProgressEntries() {
 function absProgressOf(userId, itemId) {
   return userData[userId]?.[itemId]?.absProgress || absProgressEntries().find(([id]) => id === itemId)?.[1].prog || null;
 }
+function absInoOf(id) { return String(parseInt(sha(id).slice(0, 12), 16)); }
+const absInoCache = new Map();
+function absRecByIno(ino) {
+  if (registry[ino]) return registry[ino];
+  const cachedId = absInoCache.get(ino);
+  if (cachedId && registry[cachedId]) return registry[cachedId];
+  for (const rec of Object.values(registry)) {
+    if (absInoOf(rec.id) === ino) { absInoCache.set(ino, rec.id); return rec; }
+  }
+  return null;
+}
+function absProgressObj(userId, itemId, prog, mediaType) {
+  return { id: 'prog-' + itemId, userId, libraryItemId: itemId, episodeId: prog.episodeId || null, mediaItemId: itemId, mediaItemType: mediaType || 'book', duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: prog.isFinished ? (prog.lastUpdate || Date.now()) : null, ebookLocation: null, ebookProgress: null };
+}
 function absUser(user) {
   const mediaProgress = [];
   for (const [itemId, { prog }] of absProgressEntries()) {
-    mediaProgress.push({ id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: prog.episodeId || null, duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: prog.isFinished ? (prog.lastUpdate || Date.now()) : null });
+    mediaProgress.push(absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book'));
   }
   return {
     id: user.id, username: user.name, email: null, type: user.name === 'admin' ? 'root' : 'user',
@@ -2044,21 +2058,23 @@ async function absChapters(rec) {
   return cached(`abs-chapters:${rec.id}`, 30 * 60 * 1000, async () => {
     const items = await detailItems(rec, '', '', '');
     const chs = items.map(it => registry[it.Id]).filter(Boolean);
-    return chs.length ? chs : absRegistryChapters(rec);
+    const out = chs.length ? chs : absRegistryChapters(rec);
+    if (!out.length) throw new Error('abs chapters empty'); // 空结果不入缓存，否则模块偶发失败后 30 分钟点开都是空
+    return out;
   });
 }
 async function absChaptersFast(rec) {
   // 悦听吧几千章 loadDetail 在飞牛要 40-60 秒，详情接口等它必超时显示空：
   // 10 秒拿不到就先回注册表里已知的章节（预热/上次点开留下的），后台继续拉并入缓存
   const known = absRegistryChapters(rec);
-  try { return await withTimeout(absChapters(rec), known.length ? 3000 : 10000, 'abs chapters'); }
+  try { return await withTimeout(absChapters(rec), known.length ? 3000 : 25000, 'abs chapters'); }
   catch (err) { console.error('[abs] chapters slow', rec.id, err.message, 'known', known.length); return known; }
 }
 const absPrewarmSeen = new Set();
 function prewarmAbsChapters(recs) {
   const todo = (recs || []).filter(r => r && !absPrewarmSeen.has(r.id)).slice(0, 12);
   for (const r of todo) absPrewarmSeen.add(r.id);
-  (async () => { for (const r of todo) { try { await absChapters(r); } catch { /* 预热失败不影响浏览 */ } } })();
+  (async () => { let i = 0; const worker = async () => { while (i < todo.length) { const r = todo[i++]; try { await absChapters(r); } catch { /* 预热失败不影响浏览 */ } } }; await Promise.all([worker(), worker(), worker()]); })();
 }
 function absGenresOf(rec) {
   const out = [];
@@ -2097,21 +2113,25 @@ function absItem(rec, absLibIn, userId, expanded, chapters) {
   const poster = posterOf(raw) || moduleIcon(rec.moduleId);
   const estSize = (chapters ? chapters.length : (rec.childCount || 1)) * 600 * 16000;
   const item = {
-    id: rec.id, ino: String(parseInt(sha(rec.id).slice(0, 12), 16)), libraryId: absLib.id, folderId: absLib.id + '-folder',
+    id: rec.id, oldLibraryItemId: null, ino: absInoOf(rec.id), libraryId: absLib.id, folderId: absLib.id + '-folder',
     path: '/' + absLib.id + '/' + rec.id, relPath: rec.id, isFile: false,
     mtimeMs: rec.at || Date.now(), ctimeMs: rec.at || Date.now(), birthtimeMs: rec.at || Date.now(),
-    addedAt: rec.at || Date.now(), updatedAt: rec.at || Date.now(), isMissing: false, isInvalid: false,
-    mediaType: absLib.mediaType, media: null, libraryFiles: [], numFiles: chapters ? chapters.length : (rec.childCount || 1), size: estSize,
+    addedAt: rec.at || Date.now(), updatedAt: rec.at || Date.now(), lastScan: null, scanVersion: null, isMissing: false, isInvalid: false,
+    mediaType: absLib.mediaType, media: null,
+    // expanded 时 libraryFiles 是真实文件清单；空数组会让严格客户端把书当无文件
+    libraryFiles: (expanded && chapters) ? chapters.map((ch, i) => ({ ino: absInoOf(ch.id), metadata: absFileMeta(ch, i), addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now(), fileType: 'audio' })) : [],
+    numFiles: chapters ? chapters.length : (rec.childCount || 1), size: estSize,
+    collapsedSeries: null, sequence: null, seriesSequence: null, rssFeed: null, episodesDownloading: [],
     userMediaProgress: null, userMediaProgressId: null,
   };
   const prog = absProgressOf(userId, rec.id);
-  if (prog) { item.userMediaProgress = { id: 'prog-' + rec.id, userId, libraryItemId: rec.id, episodeId: prog.episodeId || null, duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: null }; item.userMediaProgressId = item.userMediaProgress.id; }
+  if (prog) { item.userMediaProgress = absProgressObj(userId, rec.id, prog, absLib.mediaType); item.userMediaProgressId = item.userMediaProgress.id; }
   if (absLib.mediaType === 'podcast') {
     const episodes = (chapters || []).map((ch, i) => absEpisode(rec, ch, i));
     item.media = {
       id: 'med-' + rec.id, libraryItemId: rec.id, metadata: absMetadata(rec, absLib),
       coverPath: poster ? '/api/items/' + rec.id + '/cover' : null, tags: [], numEpisodes: episodes.length || rec.childCount || 1,
-      autoDownloadEpisodes: false, autoDownloadSchedule: null, lastEpisodeCheck: Date.now(), maxEpisodesToKeep: 0, maxNewEpisodesToDownload: 3,
+      autoDownloadEpisodes: false, autoDownloadSchedule: null, lastEpisodeCheck: Date.now(), maxEpisodesToKeep: 0, maxNewEpisodesToDownload: 3, size: estSize,
       ...(expanded ? { episodes } : {}),
     };
     item.recentEpisode = episodes[0] || null;
@@ -2121,9 +2141,13 @@ function absItem(rec, absLibIn, userId, expanded, chapters) {
     item.media = {
       id: 'med-' + rec.id, libraryItemId: rec.id, metadata: absMetadata(rec, absLib),
       coverPath: poster ? '/api/items/' + rec.id + '/cover' : null, tags: [],
-      duration: acc || durationSec(raw) || (rec.childCount || 1) * 600, size: estSize, tracks: null, audioFiles: null, chapters: expanded ? chs : null,
+      duration: acc || durationSec(raw) || (rec.childCount || 1) * 600, size: estSize,
+      // 真实 ABS expanded 必填 missingParts，minified 必填 numMissingParts/numInvalidAudioFiles/ebookFormat；
+      // 缺字段时 Rex 严格解码整页失败、点开显示空（日志里 chapters 60、200、很快，仍为空即此因）
+      missingParts: [], numMissingParts: 0, numInvalidAudioFiles: 0, ebookFormat: null,
       numTracks: chapters ? chapters.length : (rec.childCount || 1), numAudioFiles: chapters ? chapters.length : (rec.childCount || 1), numChapters: chapters ? chapters.length : (rec.childCount || 1),
       ebookFile: null, supplementaryFiles: [],
+      ...(expanded ? { chapters: chs } : {}),
     };
     if (expanded && chapters) {
       item.media.audioFiles = chapters.map((ch, i) => absAudioFile(ch, i));
@@ -2140,14 +2164,14 @@ function absFileMeta(ch, i) {
 }
 function absAudioFile(ch, i) {
   const at = ch.at || Date.now();
-  return { index: i + 1, ino: String(parseInt(sha(ch.id).slice(0, 12), 16)), metadata: absFileMeta(ch, i), addedAt: at, updatedAt: at, trackNumFromMeta: i + 1, discNumFromMeta: 1, manuallyVerified: false, exclude: false, error: null, format: 'MP3', duration: absChapterDur(ch), bitRate: 128000, language: null, codec: 'mp3', timeBase: '1/1000', channels: 2, channelLayout: 'stereo', chapters: [], embeddedCoverArt: null, metaTags: {}, mimeType: 'audio/mpeg' };
+  return { index: i + 1, ino: absInoOf(ch.id), metadata: absFileMeta(ch, i), addedAt: at, updatedAt: at, trackNumFromMeta: i + 1, discNumFromMeta: 1, trackNumFromFilename: i + 1, discNumFromFilename: 1, manuallyVerified: false, invalid: false, exclude: false, error: null, format: 'MP3', duration: absChapterDur(ch), bitRate: 128000, language: null, codec: 'mp3', timeBase: '1/1000', channels: 2, channelLayout: 'stereo', chapters: [], embeddedCoverArt: null, metaTags: {}, mimeType: 'audio/mpeg' };
 }
 function absTrack(rec, ch, i, token, startOffset = 0) {
-  return { index: i + 1, startOffset, duration: absChapterDur(ch), title: clean(ch.raw?.title) || ('第' + (i + 1) + '章'), contentUrl: '/api/items/' + rec.id + '/file/' + ch.id + (token ? '?token=' + encodeURIComponent(token) : ''), mimeType: 'audio/mpeg', codec: 'mp3', metadata: absFileMeta(ch, i) };
+  return { index: i + 1, ino: absInoOf(ch.id), startOffset, duration: absChapterDur(ch), title: clean(ch.raw?.title) || ('第' + (i + 1) + '章'), contentUrl: '/api/items/' + rec.id + '/file/' + absInoOf(ch.id) + (token ? '?token=' + encodeURIComponent(token) : ''), mimeType: 'audio/mpeg', codec: 'mp3', metadata: absFileMeta(ch, i) };
 }
 function absEpisode(rec, ch, i) {
   const raw = ch.raw || {};
-  return { id: ch.id, libraryItemId: rec.id, index: i + 1, season: null, episode: String(i + 1), episodeType: 'full', title: clean(raw.title) || ('第' + (i + 1) + '集'), subtitle: null, description: clean(raw.description || raw.overview) || null, pubDate: null, publishedAt: null, duration: durationSec(raw) || 600, size: 0, audioFile: absAudioFile(ch, i), chapters: [], addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now() };
+  return { id: ch.id, oldEpisodeId: null, libraryItemId: rec.id, podcastId: 'med-' + rec.id, index: i + 1, season: null, episode: String(i + 1), episodeType: 'full', title: clean(raw.title) || ('第' + (i + 1) + '集'), subtitle: null, description: clean(raw.description || raw.overview) || null, pubDate: null, publishedAt: null, guid: ch.id, enclosure: null, duration: durationSec(raw) || 600, size: absChapterDur(ch) * 16000, audioFile: absAudioFile(ch, i), audioTrack: absTrack(rec, ch, i, null), chapters: [], addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now() };
 }
 async function proxyStream(req, res, rec) { return streamResource(req, res, rec); }
 function absSaveProgress(userId, itemId, episodeId, body) {
@@ -2334,7 +2358,7 @@ async function absApi(req, res, url, pathname) {
     return serveCover(req, res, m[1], poster, rec?.raw?.title);
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/file\/([^/]+)$/))) {
-    const ch = registry[m[2]];
+    const ch = absRecByIno(m[2]);
     if (!ch) return sendJson(res, 404, 'File not found');
     return proxyStream(req, res, ch);
   }
@@ -2367,7 +2391,7 @@ async function absApi(req, res, url, pathname) {
       mediaPlayer: body.mediaPlayer || 'Rex', deviceInfo: body.deviceInfo || {},
       date: new Date().toISOString().slice(0, 10), dayOfWeek: new Date().toLocaleDateString('en-US', { weekday: 'long' }),
       timeListening: 0, startTime: prog?.currentTime || 0, currentTime: prog?.currentTime || 0,
-      startedAt: Date.now(), updatedAt: Date.now(), audioTracks: tracks,
+      startedAt: Date.now(), updatedAt: Date.now(), serverVersion: '2.19.5', audioTracks: tracks,
       libraryItem: absItem(rec, absLib, user.id, true, chapters),
     };
     absSessions.set(session.id, session);
@@ -2424,19 +2448,19 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { libraryItems });
   }
   if (pathname === '/api/me/progress' && req.method === 'GET') {
-    return sendJson(res, 200, absProgressEntries().map(([itemId, { prog }]) => ({ id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: prog.episodeId || null, duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: null })));
+    return sendJson(res, 200, absProgressEntries().map(([itemId, { prog }]) => absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book')));
   }
   if ((m = pathname.match(/^\/api\/me\/progress\/([^/]+)(?:\/([^/]+))?$/))) {
     const itemId = m[1], episodeId = m[2] || null;
     if (req.method === 'GET') {
       const p = userData[user.id]?.[itemId]?.absProgress;
       if (!p) return sendJson(res, 404, 'Progress not found');
-      return sendJson(res, 200, { id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: p.episodeId || null, duration: p.duration || 0, progress: p.progress || 0, currentTime: p.currentTime || 0, isFinished: !!p.isFinished, hideFromContinueListening: false, lastUpdate: p.lastUpdate || Date.now(), startedAt: p.startedAt || Date.now(), finishedAt: null });
+      return sendJson(res, 200, absProgressObj(user.id, itemId, p, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book'));
     }
     if (req.method === 'DELETE') { const d = ud(user.id, itemId); delete d.absProgress; saveUserData(); return sendJson(res, 200, { ok: true }); }
     const body = await readBody(req).catch(() => ({}));
     const p = absSaveProgress(user.id, itemId, episodeId, body);
-    return sendJson(res, 200, { id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: p.episodeId, duration: p.duration, progress: p.progress, currentTime: p.currentTime, isFinished: p.isFinished, hideFromContinueListening: false, lastUpdate: p.lastUpdate, startedAt: p.startedAt, finishedAt: null });
+    return sendJson(res, 200, absProgressObj(user.id, itemId, p, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book'));
   }
   console.log('[abs-unknown]', req.method, pathname);
   return sendJson(res, 200, {});
