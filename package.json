@@ -8,7 +8,12 @@
   "name": "rexemby",
   "scripts": {
     "start": "node src/supervisor.js",
-    "test": "node --check src/server.js && node --check src/runtime.js && node --check src/panel.js && node --check src/cache.js && node --check src/ssrf.js && node --check src/updater.js && node --check src/supervisor.js && node --check src/auth.js && node test/smoke.js"
+    "test": "node --check src/server.js && node --check src/runtime.js && node --check src/panel.js && node --check src/cache.js && node --check src/ssrf.js && node --check src/updater.js && node --check src/supervisor.js && node --check src/auth.js && node --check src/catpaw.js && node test/smoke.js && node test/catpaw.js"
   },
-  "version": "0.7.25"
+  "version": "0.7.25",
+  "dependencies": {
+    "axios": "^1.23.0",
+    "cheerio": "^1.2.0",
+    "crypto-js": "^4.2.0"
+  }
 }

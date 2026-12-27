@@ -11,6 +11,7 @@ const APP_VERSION = '0.7.25';
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule, PyModule } = require('./runtime');
 const { safeFetch } = require('./ssrf');
+const { createCatpaw } = require('./catpaw');
 const { createCache } = require('./cache');
 const updater = require('./updater');
 const { panelHtml } = require('./panel');
@@ -60,6 +61,9 @@ function makeSaver(file, getObj, opts = {}) {
   };
 }
 const saveConfig = makeSaver(CONFIG_FILE, () => config, { pretty: true, mode: 0o600 });
+// ---------- 猫源（CatPawOpen 单文件 JS 视频源）----------
+config.catpaw ||= { sources: [] };
+const catpaw = createCatpaw({ dataDir: DATA, rootDir: ROOT, safeFetch, getConfig: () => config, saveConfig, log: (...a) => console.log('[catpaw]', ...a) });
 // 面板密码只存 scrypt 哈希；旧明文配置启动时自动迁移
 let panelPasswordHash = '';
 if (process.env.PANEL_PASSWORD) {
@@ -409,7 +413,9 @@ function allLibraries() {
   }));
   const base = baseLibraries();
   const baseModuleIds = new Set(base.flatMap(l => l.moduleIds));
-  return [...base, ...combos, ...customs, ...bundleLibs.filter(l => !baseModuleIds.has(l.moduleIds[0]))];
+  // 猫源视频库：每个启用的猫源一个 movies 库（库根是源 /home 的分类）
+  const catLibs = catpaw.enabledSources().map(s => ({ id: 'lib-cat-' + s.key, name: '猫源 · ' + (s.name || s.key), collectionType: 'movies', moduleIds: [], catpaw: true, catpawKey: s.key }));
+  return [...base, ...combos, ...customs, ...bundleLibs.filter(l => !baseModuleIds.has(l.moduleIds[0])), ...catLibs];
 }
 
 // ---------- 条目注册表（ID 稳定，落盘） ----------
@@ -1616,6 +1622,218 @@ function publicUser(u) {
   return { Id: u.id, Name: u.name, ServerId: SERVER_ID, HasPassword: true, Policy: { IsAdministrator: u.name === 'admin', EnableMediaPlayback: true } };
 }
 
+// ---------- 猫源视频（CatPawOpen）→ Emby 映射与播放代理 ----------
+const CAT_VIDEO_MIME = { m3u8: 'application/vnd.apple.mpegurl', mp4: 'video/mp4', flv: 'video/x-flv', webm: 'video/webm', mkv: 'video/x-matroska', mov: 'video/quicktime', ts: 'video/mp2t', m4v: 'video/mp4', avi: 'video/x-msvideo' };
+// 分类列表只有备注没有集数：备注带「30集/全30/更新至/第2季」就先标 Series，点开详情后以实际集数为准
+function catLooksSeries(remarks) { return /\d+\s*集|全\s*\d+\s*集?|更新至|更新到|连载|第\s*\d+\s*[季部]|Season\s*\d+/i.test(String(remarks || '')); }
+function catUserDataOf(userId, id) {
+  const d = userData[userId]?.[id] || {};
+  return {
+    PlaybackPositionTicks: Math.round(Number(latestResume(id)?.seconds || 0) * TICKS),
+    PlayCount: Number(d.playCount || 0), IsFavorite: !!favoriteAtOf(id), Played: !!d.played,
+    LastPlayedDate: d.lastPlayed ? new Date(d.lastPlayed).toISOString() : undefined,
+  };
+}
+function catItemToEmby(rec, userId, serverUrl, token) {
+  if (!rec) return null;
+  const base = { ServerId: SERVER_ID, Id: rec.id, UserData: catUserDataOf(userId, rec.id) };
+  if (rec.kind === 'class') {
+    return { ...base, Name: clean(rec.name) || rec.typeId || '分类', Type: 'Folder', IsFolder: true, ParentId: rec.parentId, CollectionType: 'movies', ImageTags: { Primary: sha(rec.id).slice(0, 12) } };
+  }
+  if (rec.kind === 'season') {
+    const series = catpaw.getItem(rec.seriesId);
+    const n = (rec.episodeIds || []).length;
+    return { ...base, Name: clean(rec.name) || '第 1 季', Type: 'Season', IsFolder: true, ParentId: rec.parentId, SeriesId: rec.seriesId,
+      SeriesName: series ? clean(series.name) : undefined, IndexNumber: Number(rec.index) || 1, ChildCount: n, RecursiveItemCount: n,
+      ImageTags: { Primary: sha(rec.pic || rec.id).slice(0, 12) } };
+  }
+  if (rec.kind === 'ep') {
+    const series = catpaw.getItem(rec.seriesId);
+    const season = catpaw.getItem(rec.seasonId);
+    return { ...base, Name: clean(rec.name) || ('第' + (rec.index || 1) + '集'), Type: 'Episode', MediaType: 'Video', IsFolder: false, ParentId: rec.parentId,
+      SeriesId: rec.seriesId, SeriesName: series ? clean(series.name) : undefined, SeasonId: rec.seasonId, SeasonName: season ? clean(season.name) : '第 1 季',
+      IndexNumber: Number(rec.index) || 1, ParentIndexNumber: 1,
+      Overview: clean(series?.overview) || undefined, ProductionYear: Number(String(series?.year || '').match(/\d{4}/)?.[0]) || undefined,
+      ImageTags: { Primary: sha(rec.pic || series?.pic || rec.id).slice(0, 12) }, LocationType: 'FileSystem', CanDelete: false, CanDownload: false };
+  }
+  // kind === 'vod'：多集 → Series，单集/无集 → Movie
+  const isSeries = rec.detailAt ? !!rec.isSeries : catLooksSeries(rec.remarks);
+  const year = Number(String(rec.year || '').match(/\d{4}/)?.[0]) || undefined;
+  const people = [];
+  for (const n of String(rec.director || '').split(/[\/,，、]/).map(s => s.trim()).filter(Boolean).slice(0, 3)) people.push({ Name: n, Type: 'Director' });
+  for (const n of String(rec.actor || '').split(/[\/,，、]/).map(s => s.trim()).filter(Boolean).slice(0, 12)) people.push({ Name: n, Type: 'Actor' });
+  const item = {
+    ...base, Name: clean(rec.name) || '未命名', Type: isSeries ? 'Series' : 'Movie', MediaType: 'Video', IsFolder: isSeries,
+    ParentId: rec.parentId, Overview: clean(rec.overview) || undefined, ProductionYear: year,
+    Genres: rec.typeName ? [clean(rec.typeName)] : [], Taglines: rec.remarks ? [clean(rec.remarks)] : undefined,
+    ...(people.length ? { People: people } : {}),
+    ImageTags: { Primary: sha(rec.pic || rec.id).slice(0, 12) }, LocationType: 'FileSystem', CanDelete: false, CanDownload: false,
+  };
+  if (isSeries) { item.ChildCount = rec.seasonId ? (catpaw.getItem(rec.seasonId) ? 1 : 0) : 0; item.RecursiveItemCount = rec.episodeCount || undefined; }
+  return item;
+}
+function catVideoSource(rec, serverUrl, token, resolved) {
+  const streamUrl = serverUrl + '/emby/Videos/' + rec.id + '/stream?api_key=' + encodeURIComponent(token) + '&MediaSourceId=' + rec.id;
+  const container = (resolved && resolved.container) || 'm3u8';
+  return {
+    Id: rec.id + '-src-0', ItemId: rec.id, Name: (resolved && resolved.name) || '猫源线路', Protocol: 'Http', Type: 'Default',
+    Container: container, IsRemote: true, Path: streamUrl, DirectStreamUrl: streamUrl,
+    SupportsDirectPlay: true, SupportsDirectStream: true, SupportsTranscoding: false,
+    IsInfiniteStream: false, RequiresOpening: false, RequiresClosing: false, RequiresLooping: false,
+    RequiredHttpHeaders: {},
+    MediaStreams: [
+      { Index: 0, Type: 'Video', IsDefault: true, Codec: container === 'm3u8' ? 'h264' : container, DisplayTitle: container.toUpperCase() },
+      { Index: 1, Type: 'Audio', IsDefault: true, Codec: 'aac', DisplayTitle: 'AAC' },
+    ],
+    DefaultAudioStreamIndex: 1, DefaultVideoStreamIndex: 0,
+  };
+}
+async function catHomeClasses(key) {
+  try { return await catpaw.home(key); }
+  catch (e) { console.error('[catpaw] home failed', key, e.message); return []; }
+}
+async function catSearchItems(key, keyword, userId, serverUrl, token) {
+  try {
+    const r = await catpaw.search(key, keyword, 1);
+    return r.list.map(rec => catItemToEmby(rec, userId, serverUrl, token)).filter(Boolean);
+  } catch (e) { console.error('[catpaw] search failed', key, e.message); return []; }
+}
+async function catCategoryItems(classRec, ctx) {
+  const { start = 0, limit = 200, userId, serverUrl, token } = ctx;
+  const first = await catpaw.category(classRec.key, classRec.typeId, 1);
+  const pageSize = Math.max(1, Number(first.limit) || first.list.length || 30);
+  const startPage = Math.floor(start / pageSize) + 1;
+  const endPage = Math.max(startPage, Math.floor((start + Math.max(1, limit) - 1) / pageSize) + 1);
+  let recs = [];
+  let lastLen = 0;
+  for (let p = startPage; p <= endPage && p < startPage + 8; p++) {
+    const r = p === 1 ? first : await catpaw.category(classRec.key, classRec.typeId, p);
+    lastLen = r.list.length;
+    if (!r.list.length) { lastLen = 0; break; }
+    recs = recs.concat(r.list);
+    if (r.list.length < pageSize) break;
+  }
+  const offset = start - (startPage - 1) * pageSize;
+  const slice = recs.slice(offset, offset + limit);
+  const hasMore = lastLen >= pageSize && recs.length >= offset + limit;
+  return { items: slice.map(r => catItemToEmby(r, userId, serverUrl, token)).filter(Boolean), total: start + slice.length + (hasMore ? pageSize : 0) };
+}
+async function catChildrenItems(rec, ctx) {
+  if (rec.kind === 'class') return (await catCategoryItems(rec, ctx)).items;
+  if (rec.kind === 'season') return catpaw.episodesOf(rec).map(r => catItemToEmby(r, ctx.userId, ctx.serverUrl, ctx.token)).filter(Boolean);
+  if (rec.kind === 'vod') {
+    try { await catpaw.ensureDetail(rec.key, rec.vodId); }
+    catch (e) { console.error('[catpaw] detail failed', rec.key, rec.vodId, e.message); }
+    const cur = catpaw.getItem(rec.id) || rec;
+    if (cur.isSeries) return catpaw.seasonsOf(cur).map(r => catItemToEmby(r, ctx.userId, ctx.serverUrl, ctx.token)).filter(Boolean);
+    return [];
+  }
+  return [];
+}
+async function catDetailItem(rec, userId, serverUrl, token) {
+  if (rec.kind === 'vod' && (!rec.detailAt || Date.now() - rec.detailAt > 10 * 60 * 1000)) {
+    try { await catpaw.ensureDetail(rec.key, rec.vodId); }
+    catch (e) { console.error('[catpaw] detail failed', rec.key, rec.vodId, e.message); }
+    rec = catpaw.getItem(rec.id) || rec;
+  }
+  return catItemToEmby(rec, userId, serverUrl, token);
+}
+// HLS 代理：把 m3u8 里的分片 / 子清单 / 密钥 URI 都改写成走本服务 /emby/Videos/{id}/proxy
+function catB64Url(s) { return Buffer.from(String(s), 'utf8').toString('base64url'); }
+function catUnb64Url(s) { try { return Buffer.from(String(s || ''), 'base64url').toString('utf8'); } catch { return ''; } }
+function catProxyUrlFor(recId, abs, token, serverUrl) {
+  return serverUrl + '/emby/Videos/' + recId + '/proxy?u=' + catB64Url(abs) + '&r=' + encodeURIComponent(recId) + (token ? '&api_key=' + encodeURIComponent(token) : '');
+}
+function rewriteM3u8(text, baseUrl, makeProxy) {
+  const resolve = u => { const s = String(u || '').trim(); if (!s || /^data:/i.test(s)) return s; try { return new URL(s, baseUrl).toString(); } catch { return s; } };
+  const prox = u => { const abs = resolve(u); return /^data:/i.test(abs) ? abs : makeProxy(abs); };
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) { out.push(''); continue; }
+    if (line.startsWith('#')) {
+      out.push(line.replace(/URI="([^"]+)"/g, (m, u) => 'URI="' + prox(u) + '"').replace(/URI=([^",\s]+)/g, (m, u) => 'URI="' + prox(u) + '"'));
+      continue;
+    }
+    out.push(prox(line));
+  }
+  return out.join('\n');
+}
+async function pipeCatBinary(req, res, upstream, upstreamUrl, firstChunk, reader) {
+  const out = {};
+  for (const k of ['content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) { const v = upstream.headers.get(k); if (v) out[k] = v; }
+  const ct = String(upstream.headers.get('content-type') || '');
+  const ext = (String(upstreamUrl).match(/\.(mp4|flv|webm|mkv|mov|ts|m4s|m4v|avi|m3u8)(?:[?#]|$)/i) || [])[1]?.toLowerCase() || '';
+  out['content-type'] = ct || CAT_VIDEO_MIME[ext] || 'application/octet-stream';
+  if (upstream.headers.get('content-encoding')) delete out['content-length'];
+  if (!out['accept-ranges']) out['accept-ranges'] = 'bytes';
+  res.writeHead(upstream.status, out);
+  if (req.method === 'HEAD') return res.end();
+  try {
+    if (firstChunk && firstChunk.length) { if (!res.write(firstChunk)) await new Promise(r => { res.once('drain', r); res.once('close', r); }); }
+    if (reader) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (res.destroyed || res.writableEnded) break;
+        if (!res.write(Buffer.from(value))) await new Promise(r => { res.once('drain', r); res.once('close', r); });
+      }
+    }
+  } catch { /* client gone */ }
+  return res.end();
+}
+async function serveCatUpstream(req, res, recId, upstreamUrl, headers, token, serverUrl) {
+  const ac = new AbortController();
+  const onClose = () => { try { ac.abort(); } catch { /* ignore */ } };
+  req.on('close', onClose);
+  const t0 = Date.now();
+  let upstream;
+  try {
+    upstream = await withTimeout(safeFetch(upstreamUrl, {
+      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers: { ...(headers || {}), ...(req.headers.range ? { range: req.headers.range } : {}) },
+      signal: ac.signal,
+    }), 15000, 'catpaw upstream');
+  } catch (e) {
+    console.error('[catpaw] upstream failed', recId, (Date.now() - t0) + 'ms', e.message);
+    if (!res.headersSent && !res.destroyed) return sendJson(res, 502, { error: 'upstream fetch failed: ' + e.message });
+    return res.end();
+  }
+  const ct = String(upstream.headers.get('content-type') || '').toLowerCase();
+  const byTypeOrUrl = /mpegurl/.test(ct) || /\.m3u8(?:$|[?#])/i.test(upstreamUrl);
+  const range = req.headers.range;
+  const rewriteAndSend = (text, tag) => {
+    const rewritten = rewriteM3u8(text, upstreamUrl, abs => catProxyUrlFor(recId, abs, token, serverUrl));
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(rewritten) });
+    console.log('[catpaw] playlist', tag, recId, text.length, '→', rewritten.length, (Date.now() - t0) + 'ms');
+    return res.end(rewritten);
+  };
+  if (upstream.ok && req.method !== 'HEAD' && !range && upstream.body && byTypeOrUrl) {
+    const text = await upstream.text().catch(() => '');
+    return rewriteAndSend(text, 'm3u8');
+  }
+  let firstChunk = null;
+  const reader = upstream.body ? upstream.body.getReader() : null;
+  if (reader && upstream.ok && req.method !== 'HEAD' && !range && !byTypeOrUrl) {
+    // 没扩展名也没 m3u8 content-type：看首个数据块是不是 #EXTM3U
+    try {
+      const r = await reader.read();
+      if (!r.done && r.value) firstChunk = Buffer.from(r.value);
+      const head = firstChunk ? firstChunk.subarray(0, 16).toString('utf8') : '';
+      if (/^\s*#EXTM3U/.test(head)) {
+        const chunks = [firstChunk]; let total = firstChunk.length;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) { total += value.length; if (total > 8 * 1024 * 1024) break; chunks.push(Buffer.from(value)); }
+        }
+        return rewriteAndSend(Buffer.concat(chunks).toString('utf8'), 'sniffed');
+      }
+    } catch { /* 读不出就按二进制透传 */ }
+  }
+  return pipeCatBinary(req, res, upstream, upstreamUrl, firstChunk, reader);
+}
+
 const startedAt = Date.now();
 const kvTokens = new Map(); // 一次性登录回调令牌 -> {moduleId, exp}
 const reqLog = []; const resolveLog = [];
@@ -1666,6 +1884,8 @@ const server = http.createServer(async (req, res) => {
     if (!user && /^\/Items\/[^/]+\/Images\//.test(pathname)) {
       // 图片端点允许无 token（不少客户端加载封面不带鉴权头）
       const id = pathname.split('/')[2];
+      const catImg = catpaw.getItem(id);
+      if (catImg) return serveCover(req, res, id, catImg.pic || '', catImg.name);
       const rec = registry[id];
       const libI = allLibraries().find(l => l.id === id);
       const poster = libI ? moduleIcon(libI.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
@@ -1678,17 +1898,18 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/System/Info') return sendJson(res, 200, { Id: SERVER_ID, ServerName: 'RexEmby', Version: APP_VERSION, ProductName: 'RexEmby', OperatingSystem: 'Linux', LocalAddress: serverUrl, HasPendingRestart: false });
     if ((m = pathname.match(/^\/Users\/([^/]+)$/))) return sendJson(res, 200, publicUser(user));
     if ((m = pathname.match(/^\/Users\/[^/]+\/Views$/)) || pathname === '/Library/MediaFolders' || pathname === '/Library/VirtualFolders') {
-      const items = allLibraries().map(lib => {
+      const items = await Promise.all(allLibraries().map(async lib => {
         const icon = moduleIcon(lib.moduleIds[0]);
+        const childCount = lib.catpaw ? (await catHomeClasses(lib.catpawKey)).length : libraryRootItems(lib, user.id).length;
         registry[lib.id] = { id: lib.id, libraryId: lib.id, raw: { title: lib.name, coverUrl: icon } };
         return {
           Name: lib.name, ServerId: SERVER_ID, Id: lib.id, Type: 'CollectionFolder',
           IsFolder: true, CollectionType: lib.collectionType,
-          ChildCount: libraryRootItems(lib, user.id).length,
+          ChildCount: childCount,
           ImageTags: { Primary: sha(icon || lib.id).slice(0, 12) },
           UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: false, Played: false },
         };
-      });
+      }));
       saveRegistry();
       return sendJson(res, 200, pathname === '/Library/VirtualFolders' ? items.map(i => ({ Name: i.Name, CollectionType: i.CollectionType, ItemId: i.Id })) : { Items: items, TotalRecordCount: items.length });
     }
@@ -1723,12 +1944,19 @@ const server = http.createServer(async (req, res) => {
       const lib = allLibraries().find(l => l.id === parentId);
       const ids = (url.searchParams.get('Ids') || '').split(',').filter(Boolean);
       if (ids.length) {
-        items = ids.map(id => registry[id] ? toEmbyItem(registry[id], user.id, serverUrl, token) : null).filter(Boolean);
+        items = ids.map(id => registry[id] ? toEmbyItem(registry[id], user.id, serverUrl, token) : (catpaw.getItem(id) ? catItemToEmby(catpaw.getItem(id), user.id, serverUrl, token) : null)).filter(Boolean);
         return sendJson(res, 200, { Items: items, TotalRecordCount: items.length, StartIndex: 0 });
       }
+      let catPaged = false, catTotal = 0, catBranch = false;
       if (searchTerm) {
         const libs = lib ? [lib] : allLibraries();
-        for (const l of libs) items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
+        for (const l of libs) {
+          if (l.catpaw) items.push(...await catSearchItems(l.catpawKey, searchTerm, user.id, serverUrl, token));
+          else items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
+        }
+      } else if (lib && lib.catpaw) {
+        catBranch = true;
+        items = (await catHomeClasses(lib.catpawKey)).map(r => catItemToEmby(r, user.id, serverUrl, token)).filter(Boolean);
       } else if (lib && url.searchParams.get('Recursive') === 'true' && includeTypes.some(t => ['Audio', 'MusicAlbum', 'AudioBook'].includes(t))) {
         // 递归查询：取前几个入口的内容（避免全库拉取过慢）
         for (const entry of libraryRootItems(lib, user.id).slice(0, 3)) {
@@ -1740,11 +1968,26 @@ const server = http.createServer(async (req, res) => {
         items = await entryItems(registry[parentId], user.id, serverUrl, token, Math.floor(start / Math.max(limit, 1)) + 1);
       } else if (registry[parentId]) {
         items = await detailItems(registry[parentId], user.id, serverUrl, token);
+      } else if (catpaw.getItem(parentId)) {
+        catBranch = true;
+        const catRec = catpaw.getItem(parentId);
+        if (catRec.kind === 'class') {
+          try {
+            const page = await catCategoryItems(catRec, { start, limit, userId: user.id, serverUrl, token });
+            items = page.items; catPaged = true; catTotal = page.total;
+          } catch (e) { console.error('[catpaw] category failed', catRec.key, e.message); }
+        } else {
+          try { items = await catChildrenItems(catRec, { userId: user.id, serverUrl, token }); }
+          catch (e) { console.error('[catpaw] children failed', catRec.id, e.message); }
+        }
+      } else if (parentId.startsWith('lib-cat-')) {
+        catBranch = true; // 猫源已停用/删除，旧库 id 返回空
       } else if (!parentId) {
         items = allLibraries().map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ImageTags: {}, UserData: {} }));
       }
-      if (includeTypes.length && !searchTerm) items = items.filter(i => includeTypes.includes(i.Type) || i.Type === 'CollectionFolder');
+      if (includeTypes.length && !searchTerm && !catBranch) items = items.filter(i => includeTypes.includes(i.Type) || i.Type === 'CollectionFolder');
       if (url.searchParams.get('Filters')?.includes('IsFavorite')) items = items.filter(i => i.UserData?.IsFavorite);
+      if (catPaged) return sendJson(res, 200, { Items: items, TotalRecordCount: catTotal, StartIndex: start });
       return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
     }
 
@@ -1752,14 +1995,34 @@ const server = http.createServer(async (req, res) => {
       const lib2 = allLibraries().find(l => l.id === m[1]);
       if (lib2) {
         const icon = moduleIcon(lib2.moduleIds[0]);
-        return sendJson(res, 200, { Name: lib2.name, ServerId: SERVER_ID, Id: lib2.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: lib2.collectionType, ChildCount: libraryRootItems(lib2, user.id).length, ImageTags: { Primary: sha(icon || lib2.id).slice(0, 12) }, UserData: {} });
+        const childCount = lib2.catpaw ? (await catHomeClasses(lib2.catpawKey)).length : libraryRootItems(lib2, user.id).length;
+        return sendJson(res, 200, { Name: lib2.name, ServerId: SERVER_ID, Id: lib2.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: lib2.collectionType, ChildCount: childCount, ImageTags: { Primary: sha(icon || lib2.id).slice(0, 12) }, UserData: {} });
       }
+      const catRec = catpaw.getItem(m[1]);
+      if (catRec) return sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token));
       const rec = registry[m[1]];
       if (!rec) return sendJson(res, 404, { error: 'item not found' });
       return sendJson(res, 200, toEmbyItem(rec, user.id, serverUrl, token));
     }
 
     if ((m = pathname.match(/^\/Items\/([^/]+)\/PlaybackInfo$/))) {
+      const catRec = catpaw.getItem(m[1]);
+      if (catRec) {
+        let cur = catRec;
+        if (cur.kind === 'vod') {
+          if (!cur.detailAt || Date.now() - cur.detailAt > 10 * 60 * 1000) {
+            try { cur = await catpaw.ensureDetail(cur.key, cur.vodId); }
+            catch (e) { console.error('[catpaw] detail failed', cur.key, cur.vodId, e.message); return sendJson(res, 502, { error: '猫源详情失败：' + e.message }); }
+          }
+          if (cur.isSeries) return sendJson(res, 400, { error: '剧集请选择具体集数播放' });
+          if (!cur.playId) return sendJson(res, 404, { error: '这部影片没有可播放的集' });
+        } else if (cur.kind !== 'ep') {
+          return sendJson(res, 400, { error: '该条目不能播放' });
+        }
+        let resolved = null;
+        try { resolved = await catpaw.resolvePlay(cur); } catch (e) { console.error('[catpaw] play failed', cur.id, e.message); }
+        return sendJson(res, 200, { MediaSources: [catVideoSource(cur, serverUrl, token, resolved)], PlaySessionId: crypto.randomUUID() });
+      }
       const rec = registry[m[1]];
       if (!rec) return sendJson(res, 404, { error: 'item not found' });
       let resolved = null;
@@ -1773,10 +2036,59 @@ const server = http.createServer(async (req, res) => {
       return streamResource(req, res, rec);
     }
 
+    // ---------- 猫源视频：直链 / m3u8 播放与分片代理、剧集季与集 ----------
+    if ((m = pathname.match(/^\/Videos\/([^/]+)\/(?:[^/]+\/)?stream(?:\.[a-z0-9]+)?$/i))) {
+      const catRec = catpaw.getItem(m[1]);
+      if (!catRec) return sendJson(res, 404, { error: 'item not found' });
+      let resolved;
+      try { resolved = await catpaw.resolvePlay(catRec); }
+      catch (e) { return sendJson(res, 502, { error: '猫源取址失败：' + e.message }); }
+      return serveCatUpstream(req, res, catRec.id, resolved.url, resolved.headers, token, serverUrl);
+    }
+    if ((m = pathname.match(/^\/Videos\/([^/]+)\/proxy$/))) {
+      const recId = m[1];
+      const upstreamUrl = catUnb64Url(url.searchParams.get('u') || '');
+      if (!/^https?:\/\//i.test(upstreamUrl)) return sendJson(res, 400, { error: 'bad proxy url' });
+      let headers = catpaw.playHeaders(recId);
+      if (!headers) {
+        const catRec = catpaw.getItem(recId);
+        if (catRec) { try { headers = (await catpaw.resolvePlay(catRec)).headers; } catch { headers = {}; } }
+      }
+      return serveCatUpstream(req, res, recId, upstreamUrl, headers || {}, token, serverUrl);
+    }
+    if ((m = pathname.match(/^\/(?:Users\/[^/]+\/)?Shows\/([^/]+)$/)) && req.method === 'GET') {
+      const catRec = catpaw.getItem(m[1]);
+      if (catRec) return sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token));
+    }
+    if ((m = pathname.match(/^\/(?:Users\/[^/]+\/)?Shows\/([^/]+)\/(Seasons|Episodes)$/))) {
+      let catRec = catpaw.getItem(m[1]);
+      if (catRec) {
+        if (catRec.kind === 'vod') {
+          try { await catpaw.ensureDetail(catRec.key, catRec.vodId); } catch (e) { console.error('[catpaw] detail failed', e.message); }
+          catRec = catpaw.getItem(catRec.id) || catRec;
+        }
+        let list = [];
+        if (m[2] === 'Seasons') list = catpaw.seasonsOf(catRec).map(r => catItemToEmby(r, user.id, serverUrl, token)).filter(Boolean);
+        else {
+          const seasonId = url.searchParams.get('seasonId') || '';
+          let eps = catpaw.episodesOf(catRec);
+          if (seasonId) eps = eps.filter(r => r.seasonId === seasonId);
+          list = eps.map(r => catItemToEmby(r, user.id, serverUrl, token)).filter(Boolean);
+        }
+        return sendJson(res, 200, { Items: list, TotalRecordCount: list.length });
+      }
+    }
+
     if (pathname === '/Search/Hints') {
       const term = url.searchParams.get('SearchTerm') || '';
       const hints = [];
       for (const lib of allLibraries()) {
+        if (lib.catpaw) {
+          for (const item of await catSearchItems(lib.catpawKey, term, user.id, serverUrl, token)) {
+            hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Video', ProductionYear: item.ProductionYear });
+          }
+          continue;
+        }
         for (const item of await searchItems(lib, term, user.id, serverUrl, token)) {
           hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Audio', ProductionYear: item.ProductionYear });
         }
@@ -1845,6 +2157,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { Items: items, TotalRecordCount: items.length });
     }
     if ((m = pathname.match(/^\/Items\/([^/]+)\/Images\//))) {
+      const catImg = catpaw.getItem(m[1]);
+      if (catImg) return serveCover(req, res, m[1], catImg.pic || '', catImg.name);
       const rec = registry[m[1]];
       const lib3 = allLibraries().find(l => l.id === m[1]);
       const poster = lib3 ? moduleIcon(lib3.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
@@ -3724,6 +4038,7 @@ async function panelApi(req, res, url, pathname) {
         .filter(e => e.type !== 'stream' && e.type !== 'subtitle' && !/^(login|logout)-/.test(e.id))
         .map(e => ({ moduleId: mid, moduleTitle: mod.metadata.title, entryId: e.id, title: e.title, contentType: mod.metadata.contentType || '' }))),
       combos: config.comboLibraries || [],
+      catpaw: catpaw.panelState(),
       cache: cacheInfo(),
       preload: { enabled: config.preloadNext !== false, triggered: preloadStats.triggered, hits: preloadStats.hits, last: preloadStats.last },
       downloads: downloadInfo(),
@@ -4186,9 +4501,33 @@ async function panelApi(req, res, url, pathname) {
     saveConfig();
     return sendJson(res, 200, { ok: true, created: true, id, name });
   }
+  if (pathname === '/api/panel/catpaw/add' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const source = await catpaw.addSource({ url: body.url, source: body.source });
+      return sendJson(res, 200, { ok: true, source });
+    } catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
+  }
+  if (pathname === '/api/panel/catpaw/delete' && req.method === 'POST') {
+    const body = await readBody(req);
+    try { await catpaw.removeSource(String(body.key || '')); return sendJson(res, 200, { ok: true }); }
+    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
+  }
+  if (pathname === '/api/panel/catpaw/toggle' && req.method === 'POST') {
+    const body = await readBody(req);
+    try { const source = await catpaw.setEnabled(String(body.key || ''), body.enabled !== false); return sendJson(res, 200, { ok: true, source }); }
+    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
+  }
+  if (pathname === '/api/panel/catpaw/reload' && req.method === 'POST') {
+    const body = await readBody(req);
+    try { const source = await catpaw.reloadSource(String(body.key || ''), { refetch: !!body.refetch }); return sendJson(res, 200, { ok: true, source }); }
+    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
+  }
   return sendJson(res, 404, { error: 'not found' });
 }
 server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); setTimeout(() => { const p = updater.readPending(DATA); if (p && (!p.targetVersion || p.targetVersion === APP_VERSION)) updater.clearPending(DATA); }, 15000).unref?.(); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.();
+  // 猫源：启动后加载启用的猫源（导入源码并跑 /init）；猫源本身出错不能带崩主服务
+  setTimeout(() => { catpaw.loadAll().catch(() => {}); }, 800).unref?.();
   // ABS 书单后台预热：冷启动首进 personalized 不等各平台入口现拉（超时整排报错）
   // 授权加密包：启动先拉（xiaen 模块靠它加载），拉完再预热 ABS 书单；每 6 小时检查
   setTimeout(async () => { await ensureHubModules().catch(() => {}); await checkBundleUpdate().catch(() => {});
@@ -4206,6 +4545,9 @@ server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST
 });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   console.log('[rexemby] ' + sig + ', shutting down');
+  catpaw.flush().catch(() => {});
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 5000).unref?.();
 });
+// 猫源等第三方源码里散落的 Promise 拒绝不能把主进程带崩（只记日志）
+process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', (e && e.stack) || e); });

@@ -254,6 +254,15 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
   .seccard.open .secform{display:block}
   table{display:block;overflow-x:auto}
 }
+.catrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid #eef0f6}
+.catrow:last-child{border-bottom:0}
+.catrow .catmeta{min-width:0;flex:1 1 150px}
+.catrow .catmeta b{display:block;font-size:14px;word-break:break-word}
+.catrow .catmeta small{display:block;color:var(--mut);font-size:12px;line-height:1.5;word-break:break-all}
+.catrow .catmeta small.err{color:var(--bad)}
+.catbtns{display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex:0 1 auto}
+.catbtns button{margin:0;padding:7px 12px;font-size:12.5px;border-radius:10px;white-space:nowrap}
+.catbtns .ghost{margin:0}
 </style></head><body>
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
@@ -577,6 +586,14 @@ function paint(anim){
       +'<label class="fl">歌单文件（JSON / M3U）</label><input id="plfile" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">'
       +'<label class="fl">或粘贴导出内容</label><textarea id="pltext" rows="5" placeholder="粘贴 JSON 或 M3U…"></textarea>'
       +'<div class="btnrow"><button class="act" onclick="importPlaylists()">导入歌单</button></div></div></div></div>';
+    h+='<div class="seclabel">猫源视频（CatPawOpen）</div><div class="group">'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#FF2D55',RI.pkg)+'<span class="htx"><span>猫源视频</span><span class="cardsub">'+((S.catpaw||[]).filter(c=>c.enabled).length)+' / '+((S.catpaw||[]).length)+' 已启用 · Emby 视频库</span></span></h3>'
+      +'<p class="hint">添加 CatPawOpen 单文件 JS 源（原始地址或粘贴源码）。启用的猫源会在 Emby 里显示为「猫源 · 名称」视频库：库 → 分类 → 影片/剧集 → 选集 → 播放（m3u8 由服务端代理改写）。依赖 @catpaw/* 私有包的网盘源暂不支持。</p>'
+      +'<label class="fl">源地址（raw JS 链接）</label><input id="caturl" type="text" placeholder="https://raw.githubusercontent.com/.../金牌.js">'
+      +'<label class="fl">或粘贴源码（填了地址可不填）</label><textarea id="catsrc" rows="4" placeholder="粘贴 CatPawOpen 单源 JS 源码…"></textarea>'
+      +'<button class="act" onclick="addCatSource()">＋ 添加猫源</button>'
+      +((S.catpaw||[]).length?'<div class="subsec"><div class="st">已添加的猫源</div>'+S.catpaw.map(catRowHtml).join('')+'</div>':'<div class="empty">还没有添加猫源</div>')
+      +'</div></div>';
     h+='<div class="seclabel">组合建库</div><div class="group">'
       +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#007AFF',RI.combo)+'<span class="htx"><span>组合建库</span><span class="cardsub">多选入口拼一个库</span></span></h3><p class="hint">像 Rex 模块一样自由组合：多选模块入口（可跨模块），起名创建，组合库会在 Emby / Subsonic / Audiobookshelf 里作为独立库出现。</p>'
       +'<label class="fl">库名</label><input id="comboname" type="text" placeholder="例如：我的精选">'
@@ -698,6 +715,29 @@ async function sendSmsCode(){const phone=document.getElementById('smsphone').val
 async function smsLogin(id){const phone=document.getElementById('smsphone').value.trim();const code=document.getElementById('smscode').value.trim();const m=document.getElementById('smsmsg');m.textContent='正在登录…';try{const r=await api('/api/panel/netease-sms/login','POST',{id,phone,code},20000);if(r.error){m.textContent=r.error;return}closeQr();alert(r.message||'网易云登录成功');render()}catch(e){m.textContent='登录失败：'+e.message}}
 async function createCombo(){const idx=[...document.querySelectorAll('.comboentry:checked')].map(x=>S.entries[Number(x.value)]);const name=document.getElementById('comboname').value.trim();if(!name)return alert('先填库名');if(!idx.length)return alert('至少选一个入口');const r=await api('/api/panel/combo','POST',{name,entries:idx.map(e=>({moduleId:e.moduleId,entryId:e.entryId}))});alert(r.error?'创建失败：'+r.error:'组合库已创建');render()}
 async function delCombo(id){if(!confirm('删除这个组合库？'))return;await api('/api/panel/combo/delete','POST',{id});render()}
+const CATST={ok:['ok','● 可用'],degraded:['deg','● init 异常'],error:['bad','● 加载失败'],incompatible:['none','● 不兼容'],disabled:['none','● 已停用'],unloaded:['none','● 未加载']};
+function catRowHtml(c){
+  const st=CATST[c.status]||CATST.unloaded;
+  const k=esc(c.key);
+  return '<div class="catrow"><div class="catmeta"><b>'+esc(c.name||c.key)+' <span class="pycap '+st[0]+'">'+st[1]+'</span></b>'
+    +'<small>'+esc(c.key)+(c.url?' · '+esc(c.url):' · 本地源码')+'</small>'
+    +(c.error?'<small class="err">'+esc(c.error)+'</small>':'')
+    +'</div><div class="catbtns">'
+    +'<label class="switch" title="启用 / 停用"><input type="checkbox" data-k="'+k+'"'+(c.enabled?' checked':'')+' onchange="toggleCatSource(this.dataset.k,this.checked)"><i></i></label>'
+    +(c.url?'<button type="button" class="ghost" data-k="'+k+'" onclick="reloadCatSource(this.dataset.k,true)">更新</button>':'')
+    +'<button type="button" class="ghost" data-k="'+k+'" onclick="reloadCatSource(this.dataset.k,false)">重试</button>'
+    +'<button type="button" class="danger" data-k="'+k+'" onclick="delCatSource(this.dataset.k)">删除</button>'
+    +'</div></div>';
+}
+async function addCatSource(){
+  const url=document.getElementById('caturl').value.trim(),source=document.getElementById('catsrc').value.trim();
+  if(!url&&!source)return alert('先填源地址或粘贴源码');
+  try{const r=await api('/api/panel/catpaw/add','POST',{url,source},90000);if(r.error)alert('添加失败：'+r.error);else alert('已添加：'+((r.source&&(r.source.name||r.source.key))||''));}catch(e){alert('添加失败：'+e.message)}
+  render();
+}
+async function toggleCatSource(key,enabled){try{const r=await api('/api/panel/catpaw/toggle','POST',{key,enabled},60000);if(r.error)alert('切换失败：'+r.error)}catch(e){alert('切换失败：'+e.message)}render()}
+async function reloadCatSource(key,refetch){try{const r=await api('/api/panel/catpaw/reload','POST',{key,refetch:!!refetch},60000);alert(r.error?'失败：'+r.error:'已重新加载')}catch(e){alert('失败：'+e.message)}render()}
+async function delCatSource(key){if(!confirm('删除猫源 '+key+'？'))return;try{const r=await api('/api/panel/catpaw/delete','POST',{key});if(r.error)alert('删除失败：'+r.error)}catch(e){alert('删除失败：'+e.message)}render()}
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
 async function cacheRefresh(){await api('/api/panel/cache/refresh','POST',{});alert('已开始刷新全部库');render()}
 async function setPreload(enabled){await api('/api/panel/preload','POST',{enabled});render()}

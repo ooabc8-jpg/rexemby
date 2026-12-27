@@ -17,6 +17,7 @@ Rex 音频模块转 Emby / Navidrome (OpenSubsonic) / Audiobookshelf 服务端�
 - 定时备份：默认每天自动备份配置、账号、收藏、进度、歌单、统计与模块登录状态，保留 7 份，面板可下载/恢复（备份含凭据，别外传）
 - 歌单导入导出：面板媒体库页导出 JSON / M3U，导入时可自己起歌单名字，换机导入恢复
 - py 源兼容（模块管理页有总开关，关掉后所有 py 源停用且不能导入新的）：TVBox Python 爬虫源（.py）可在面板「模块管理」导入，自动变成有声书库；导入时自动失效检测（分类/列表/章节/播放逐项测），面板显示可用 / 部分失效 / 已失效及原因（检测详情默认收起，点标题行箭头展开 / 收回），每天自动复测。只导入自己信任的源；老部署需用新 Dockerfile 重建镜像才有 python3
+- 猫源视频（CatPawOpen 单文件 JS 源）：在面板「媒体库」页「猫源视频」区添加 raw JS 地址或粘贴源码，每个启用的猫源在 Emby 里是一个「猫源 · 名称」视频库（库 → 分类 → 影片/剧集 → 选集 → 播放），m3u8 由服务端代理并重写分片/子清单/密钥地址，支持 Range 透传
 - 面板：模块管理、组合建库、账号登录、缓存统计、播放诊断、日志、在线更新
 - 模块走加密包自动更新，失败保留旧版；面板一键更新
 
@@ -45,11 +46,12 @@ docker compose up -d --build
 
 ### 方式三：直接跑 Node
 
-需要 Node >= 22，零依赖：
+需要 Node >= 22，先装依赖：
 
 ```bash
 git clone https://github.com/shanelIlIlI/rexemby.git
 cd rexemby
+npm install --omit=dev
 node src/supervisor.js
 ```
 
@@ -92,6 +94,17 @@ Cookie 和登录凭据只存本地 `data/config.json`（0600），面板不回�
 3. 每个分区 / 平台是独立媒体库。
 
 其他客户端也能连：Emby 官方端、Symfonium（Emby 音乐库）、任意 Subsonic 客户端、Audiobookshelf 官方端。
+
+## 猫源视频（CatPawOpen）
+
+[CatPawOpen](https://github.com/woleigedouer/CatPawOpen) 的单文件 JS 源（`sources/*.js`）可以直接接进 RexEmby，在 Emby 客户端里看电视。
+
+1. 面板「媒体库」页最下方「猫源视频（CatPawOpen）」：填源的 raw 地址（例如 `https://raw.githubusercontent.com/woleigedouer/CatPawOpen/main/sources/金牌.js`）或直接粘贴单源 JS 源码，点「＋ 添加猫源」。
+2. 启用的猫源会在 Emby 里出现一个「猫源 · 名称」媒体库（`CollectionType: movies`）：库根是源 `/home` 的分类文件夹，点进分类拉 `/category`（带 StartIndex/Limit 分页），影片/剧集进 `/detail`，多集做成 Series → Season 1 → Episode，播放走 `/play`。
+3. 播放：`/emby/Videos/{id}/stream` 代理上游，m3u8 会被拉下来重写成走本服务 `/emby/Videos/{id}/proxy`，再把源的 header（Referer / UA / Cookie 等）带给上游；mp4 等直链按 Range 透传。
+4. 面板里可以看每个源的状态（可用 / init 异常 / 不兼容 / 已停用）、最近错误，点「更新」按地址重新拉源码，「重试」重新加载，「删除」移除。
+
+已知限制：依赖 `@catpaw/*` 私有包的网盘源（约 26 个）和其它未随包安装的 npm 依赖不加载，面板标「不兼容」；多线路（`$$$`）只取第一条有内容的线路；需要网页解析的线路（`parse: 1` 且不是直链）暂不支持；TVBox 源未做。猫源源码和缓存在 `data/catpaw/`（`<key>.mjs`、`<key>.db.json`、`items.json`）。
 
 ## 健康检查
 

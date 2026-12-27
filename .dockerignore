@@ -12,3 +12,4 @@ README.md
 docker-compose.yml
 update.json
 modules/*.js
+node_modules
