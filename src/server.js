@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.6.2';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2141,12 +2141,121 @@ function panelGlobalParams(id, mod, loginOnly) {
       value: /cookie|token|password|secret/i.test(p.name) ? '' : (config.modules[id]?.globalParams?.[p.name] ?? p.value ?? ''),
     }));
 }
+
+// 账号登录状态判定：不管扫码/短信/模块登录页（凭据写模块 storage）还是
+// 粘贴 Cookie（凭据在 globalParams），任一处有有效凭据即已登录。判定口径
+// 与 xiaen.music 各平台 LoggedIn 一致（须含关键字段，空/垃圾值不算）；
+// 只回布尔，凭据本身不进 state、不回显。
+function unpackCredRaw(v, depth = 0) {
+  if (v == null || depth > 4) return v == null ? '' : v;
+  if (typeof v !== 'string') return v;
+  const t = v.trim();
+  if (!t) return '';
+  if (/%3[db]|%26|%7[bd]|%22/i.test(t) && !t.includes('=') && !t.includes(';')) {
+    try { return unpackCredRaw(decodeURIComponent(t), depth + 1); } catch { /* 原样 */ }
+  }
+  if (/^["'“”‘’{[]/.test(t)) {
+    try {
+      const parsed = JSON.parse(t);
+      if (typeof parsed === 'string' || (parsed && typeof parsed === 'object')) return unpackCredRaw(parsed, depth + 1);
+    } catch { /* 原样 */ }
+  }
+  return t;
+}
+function unpackCredCookie(v) {
+  const raw = unpackCredRaw(v);
+  if (typeof raw === 'string') return raw.trim();
+  if (raw && typeof raw === 'object') {
+    for (const k of ['cookie', 'Cookie', 'value', 'data', 'loginCookie']) {
+      if (typeof raw[k] === 'string' && raw[k]) return unpackCredCookie(raw[k]);
+    }
+    if (typeof raw.token === 'string' && raw.token && (Object.keys(raw).length === 1 || raw.token.includes('='))) return unpackCredCookie(raw.token);
+    return Object.entries(raw)
+      .filter(([, val]) => ['string', 'number', 'boolean'].includes(typeof val))
+      .map(([k, val]) => k + '=' + val).join('; ');
+  }
+  return '';
+}
+function credCookieVal(ck, name) {
+  const m = new RegExp('(?:^|[^A-Za-z0-9_-])' + name + '=([^;]*)').exec(String(ck || ''));
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]).trim(); } catch { return m[1].trim(); }
+}
+function storageCred(mod, key) {
+  try { return unpackCredCookie(mod?.storage?.get(key)); } catch { return ''; }
+}
+function paramCred(id, name) {
+  return unpackCredCookie(config.modules[id]?.globalParams?.[name]);
+}
+// 各平台凭据位置：storage 键（扫码/短信/登录页写回）+ Cookie 参数（粘贴）
+const PLATFORM_CREDS = {
+  wy: { storage: ['ncm:loginCookie', 'msWyCookie'], param: 'wy_cookie',
+    ok: ck => !!credCookieVal(ck, 'MUSIC_U') || /^[0-9a-fA-F]{32,}$/.test(ck.replace(/[\s"'“”‘’]+/g, '')) },
+  qq: { storage: ['msTxCookie'], param: 'tx_cookie',
+    ok: ck => !!credCookieVal(ck, 'uin') && !!(credCookieVal(ck, 'qm_keyst') || credCookieVal(ck, 'qqmusic_key') || credCookieVal(ck, 'musickey') || credCookieVal(ck, 'p_skey')) },
+  kg: { storage: ['msKgCookie'], param: 'kg_cookie',
+    ok: ck => !!credCookieVal(ck, 'token') && !!credCookieVal(ck, 'userid') },
+  mg: { storage: ['msMgCookie'], param: 'mg_cookie',
+    ok: ck => !!credCookieVal(ck, 'pacmtoken') },
+  bili: { storage: [], param: 'bl_cookie',
+    ok: ck => /(?:^|[^A-Za-z0-9_-])SESSDATA=/.test(ck) ? !!credCookieVal(ck, 'SESSDATA') : !!ck },
+  kw: { storage: ['msKwCookie'], param: 'kw_cookie',
+    ok: ck => !!credCookieVal(ck, 'userid') && !!(credCookieVal(ck, 'sid') || credCookieVal(ck, 'websid')) },
+  qs: { storage: ['msQsCookie'], param: 'qs_cookie',
+    ok: ck => !!credCookieVal(ck, 'sessionid') },
+};
+function ytLoggedIn(mod) {
+  let t = null;
+  try { t = unpackCredRaw(mod?.storage?.get('ytm:loginToken')); } catch { return false; }
+  if (t && typeof t === 'object' && typeof t.accessToken !== 'string') {
+    for (const k of ['value', 'token', 'data', 'loginToken']) {
+      if (t[k] != null) { t = unpackCredRaw(t[k]); break; }
+    }
+  }
+  if (typeof t === 'string') { try { t = JSON.parse(t); } catch { return false; } }
+  return !!(t && typeof t === 'object' && typeof t.accessToken === 'string' && t.accessToken);
+}
+function platformLoginState(id, mod) {
+  if (id === 'xiaen.music') {
+    const out = {};
+    for (const [key, def] of Object.entries(PLATFORM_CREDS)) {
+      out[key] = def.storage.some(k => def.ok(storageCred(mod, k))) || def.ok(paramCred(id, def.param));
+    }
+    out.yt = ytLoggedIn(mod);
+    return out;
+  }
+  if (id === 'xiaen.ximalaya') {
+    return { xm: !!paramCred(id, 'xm_cookie') || !!storageCred(mod, 'xmCookieV1') };
+  }
+  return {};
+}
+// 清除粘贴 Cookie 时连带清对应 storage 凭据，标识与实际登录态一致
+// （网易只清粘贴槽 msWyCookie，扫码的 ncm:loginCookie 不受影响）。
+const PARAM_STORAGE_KEYS = {
+  wy_cookie: ['msWyCookie', 'msCkSrcWy', 'msCkSetWy'],
+  tx_cookie: ['msTxCookie', 'msCkSrcTx', 'msCkSetTx'],
+  kw_cookie: ['msKwCookie', 'msCkSrcKw', 'msCkSetKw'],
+  kg_cookie: ['msKgCookie', 'msCkSrcKg', 'msCkSetKg'],
+  mg_cookie: ['msMgCookie', 'msCkSrcMg', 'msCkSetMg'],
+  qs_cookie: ['msQsCookie', 'msCkSrcQs', 'msCkSetQs'],
+  xm_cookie: ['xmCookieV1'],
+};
+// 退出登录后清掉粘贴的 Cookie 参数，避免参数残留让标识误报已登录
+const LOGOUT_PARAM = {
+  'logout-wy': 'wy_cookie', 'logout-tx': 'tx_cookie', 'logout-kw': 'kw_cookie',
+  'logout-kg': 'kg_cookie', 'logout-mg': 'mg_cookie', 'logout-qs': 'qs_cookie',
+};
 function loginState() {
-  const mods = Object.entries(modules).map(([id, mod]) => ({
-    moduleId: id, title: mod.metadata.title || id,
-    actions: loginPanelActions(id, mod),
-    cookieParams: panelGlobalParams(id, mod, true),
-  })).filter(m => m.actions.length || m.cookieParams.length);
+  const mods = Object.entries(modules).map(([id, mod]) => {
+    const cookieParams = panelGlobalParams(id, mod, true);
+    const platforms = platformLoginState(id, mod);
+    return {
+      moduleId: id, title: mod.metadata.title || id,
+      actions: loginPanelActions(id, mod),
+      cookieParams, platforms,
+      loggedIn: Object.keys(platforms).length ? Object.values(platforms).some(Boolean) : cookieParams.some(c => c.hasValue),
+    };
+  }).filter(m => m.actions.length || m.cookieParams.length);
   const music = mods.find(m => m.moduleId === 'xiaen.music');
   return {
     moduleId: 'xiaen.music', available: !!modules['xiaen.music'],
@@ -2270,7 +2379,12 @@ async function panelApi(req, res, url, pathname) {
         if (v === '' && /cookie|token|password|secret/i.test(k)) continue; // 空=不改敏感项
         cfg.globalParams[k] = v;
       }
-      for (const k of body.clearParams || []) cfg.globalParams[k] = ''; // 账号登录区「清除」显式清 Cookie
+      for (const k of body.clearParams || []) {
+        cfg.globalParams[k] = ''; // 账号登录区「清除」显式清 Cookie
+        for (const sk of PARAM_STORAGE_KEYS[k] || []) {
+          try { modules[body.id].storage?.remove(sk); } catch { /* 忽略 */ }
+        }
+      }
       modules[body.id].setGlobalParams(cfg.globalParams);
       cache.clear();
     }
@@ -2328,6 +2442,13 @@ async function panelApi(req, res, url, pathname) {
     if (!action) return sendJson(res, 404, { error: 'action not found' });
     try {
       const result = await mod.callAction(action.functionName, {});
+      if (LOGOUT_PARAM[body.actionId]) {
+        const cfg = config.modules[body.id] ||= { enabled: true, globalParams: {} };
+        if (cfg.globalParams[LOGOUT_PARAM[body.actionId]]) {
+          cfg.globalParams[LOGOUT_PARAM[body.actionId]] = '';
+          mod.setGlobalParams(cfg.globalParams); saveConfig();
+        }
+      }
       const interactions = mod.lastInteractions || [];
       // action 返回 globalParams（如导出收藏）时写回配置
       if (result && typeof result === 'object' && result.globalParams) {
@@ -2663,6 +2784,7 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
 .plat .pletter{width:56px;height:56px;border-radius:15px;display:flex;align-items:center;justify-content:center;margin:0 auto 10px;font-size:24px;font-weight:700;color:#fff;background:var(--grad)}
 .plat b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .plat span{display:block;color:var(--mut);font-size:12px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plat span.loggedin{color:#0a9d6c;font-weight:600;display:flex;align-items:center;justify-content:center;gap:5px}.plat span.loggedin i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.18);flex:0 0 7px}
 .platcard{max-width:420px;text-align:left;max-height:92vh;overflow:auto}
 .platcard .phead{text-align:center}
 .platcard .phead img{width:64px;height:64px;border-radius:17px;object-fit:cover;box-shadow:0 8px 20px rgba(28,30,60,.2)}
@@ -2725,6 +2847,8 @@ const PLATS=[
 {key:'yt',name:'YouTube Music',hint:'模块登录页',mid:'xiaen.music',login:'login-yt',logout:'logout-yt',cookie:'',icon:'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/94/06/7f/94067f8a-66ba-d58a-607b-9a7deb1e5532/logo_youtube_music_2024_q4_color-0-0-1x_U007emarketing-0-0-0-7-0-0-0-85-220.png/256x256bb.jpg'},
 {key:'xm',name:'喜马拉雅',hint:'粘贴 Cookie',mid:'xiaen.ximalaya',login:'',logout:'',cookie:'xm_cookie',icon:'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/b4/02/68/b40268df-ab7d-8a16-b13a-b1d356c3f067/AppIcon-0-0-1x_U007emarketing-0-8-0-sRGB-85-220.png/256x256bb.jpg'}];
 function loginMod(mid){return (((S.login||{}).modules||[]).find(m=>m.moduleId===mid))||null}
+function platLoggedIn(p){const lm=loginMod(p.mid);return !!(lm&&lm.platforms&&lm.platforms[p.key])}
+function platStatus(p){return platLoggedIn(p)?'<span class="loggedin"><i></i>已登录</span>':'<span>'+esc(p.hint)+'</span>'}
 function platVisible(p){const lm=loginMod(p.mid);if(!lm)return false;return (lm.actions||[]).some(a=>a.id===p.login||a.id===p.logout)||(lm.cookieParams||[]).some(c=>c.name===p.cookie)}
 function platIcon(p){return p.icon?'<img referrerpolicy="no-referrer" src="'+esc(p.icon)+'" alt="'+esc(p.name)+'" onerror="this.outerHTML=&quot;<div class=pletter>'+esc(p.name.slice(0,1))+'</div>&quot;">':'<div class="pletter">'+esc(p.name.slice(0,1))+'</div>'}
 function cookieFieldHtml(mid,p){
@@ -2740,7 +2864,7 @@ function openPlat(key){
   const p=PLATS.find(x=>x.key===key);const lm=p&&loginMod(p.mid);if(!p||!lm)return;
   const acts=lm.actions||[];const login=acts.find(a=>a.id===p.login);const logout=acts.find(a=>a.id===p.logout);
   const param=(lm.cookieParams||[]).find(c=>c.name===p.cookie);
-  let body='<div class="phead">'+platIcon(p)+'<h3>'+esc(p.name)+'</h3><p>'+esc(p.hint)+'</p></div>';
+  let body='<div class="phead">'+platIcon(p)+'<h3>'+esc(p.name)+'</h3><p>'+(platLoggedIn(p)?'已登录 · ':'')+esc(p.hint)+'</p></div>';
   if(login)body+='<button type="button" class="act" style="width:100%" onclick="closePlat();runAction(\\''+p.mid+'\\',\\''+login.id+'\\')">'+esc(login.title)+'</button>';
   if(param)body+=cookieFieldHtml(p.mid,param);
   if(!login&&!param)body+='<p style="text-align:center">暂无可用登录方式</p>';
@@ -2774,9 +2898,9 @@ function loginSectionHtml(){
   if(!plats.length&&!others.length)h+='<div class="empty">暂无需要登录的模块</div>';
   else{
     h+='<div class="plats">'
-      +plats.map(p=>'<button type="button" class="plat" onclick="openPlat(\\''+p.key+'\\')">'+platIcon(p)+'<b>'+esc(p.name)+'</b><span>'+esc(p.hint)+'</span></button>').join('')
+      +plats.map(p=>'<button type="button" class="plat" onclick="openPlat(\\''+p.key+'\\')">'+platIcon(p)+'<b>'+esc(p.name)+'</b>'+platStatus(p)+'</button>').join('')
       +others.map(lm=>{const mod=S.modules.find(m=>m.id===lm.moduleId)||{};const p={name:lm.title.replace(/^xn·/,''),icon:mod.icon||''};
-        return '<button type="button" class="plat" onclick="openModuleLogin(\\''+lm.moduleId+'\\')">'+platIcon(p)+'<b>'+esc(p.name)+'</b><span>账号登录</span></button>'}).join('')
+        return '<button type="button" class="plat" onclick="openModuleLogin(\\''+lm.moduleId+'\\')">'+platIcon(p)+'<b>'+esc(p.name)+'</b>'+(lm.loggedIn?'<span class="loggedin"><i></i>已登录</span>':'<span>账号登录</span>')+'</button>'}).join('')
       +'</div>';
   }
   const music=loginMod('xiaen.music');

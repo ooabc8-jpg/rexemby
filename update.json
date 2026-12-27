@@ -1,5 +1,5 @@
 {
-  "version": "0.6.1",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.1/rexemby-v0.6.1.tgz",
-  "notes": "修复面板「更多」图标巨大撑满卡片（二维码大图样式只作用于扫码区，图标固定 22px）；「更多」改为整页，列出播放诊断/在线更新/日志入口。"
+  "version": "0.6.2",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.2/rexemby-v0.6.2.tgz",
+  "notes": "账号登录卡片加「已登录」标识：扫码/短信/粘贴 Cookie/模块登录页任一方式登录后，平台卡片下方绿点显示已登录；未登录显示原登录方式。"
 }
