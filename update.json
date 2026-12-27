@@ -1,5 +1,5 @@
 {
-  "version": "0.6.8",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.8/rexemby-v0.6.8.tgz",
-  "notes": "分区排序与夏恩音乐模块逐项一致（含账号登录原位置、全部音乐挪最后）；歌单/专辑卡按模块 genre 样式映射 artist 唱片页（歌曲区+专辑区），搜索/收藏同步。"
+  "version": "0.6.9",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.9/rexemby-v0.6.9.tgz",
+  "notes": "Spotify 固定名单内置静态曲目，首点即时有歌，不等外网预热。"
 }
