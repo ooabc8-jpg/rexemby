@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.5';
+const APP_VERSION = '0.4.6';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -888,6 +888,59 @@ function setFavorite(userId, id, fav) {
   }
   saveUserData();
 }
+
+// ---------- 用户歌单（createPlaylist/updatePlaylist，含 Rex「我喜欢」）----------
+// Rex 点「收藏」可能走 setRating，也可能把歌加进「我喜欢」歌单而不是 star；
+// 两条路都落到收藏，首页第三排 starred 才有内容。歌单存 config.playlists。
+config.playlists ||= [];
+function snapshotOf(rec) {
+  return rec ? { moduleId: rec.moduleId, libraryId: rec.libraryId, link: rec.link, parentId: rec.parentId, kind: rec.kind, order: rec.order, parentTitle: rec.parentTitle, raw: rec.raw, at: rec.at } : null;
+}
+function ensureRec(id) {
+  id = String(id || '').split('~')[0];
+  if (registry[id]) return registry[id];
+  for (const pl of config.playlists || []) {
+    const snap = pl.snapshots?.[id];
+    if (snap) { registry[id] = { id, ...snap }; saveRegistry(); return registry[id]; }
+  }
+  return null;
+}
+function isLikedPlaylist(pl) { return /我喜欢|我的收藏|favorites?|liked/i.test(pl?.name || ''); }
+function playlistSongs(pl, userId) {
+  const out = [];
+  for (const id of pl.songIds || []) {
+    const rec = ensureRec(id);
+    if (rec) out.push(subSong(rec, userId));
+  }
+  return out;
+}
+function subPlaylist(pl, userId, withSongs) {
+  const songs = playlistSongs(pl, userId);
+  return {
+    id: pl.id, name: pl.name, owner: pl.owner || '', public: pl.public !== false,
+    songCount: songs.length, duration: songs.reduce((a, x) => a + (x.duration || 0), 0),
+    created: new Date(pl.created || Date.now()).toISOString(),
+    changed: new Date(pl.changed || pl.created || Date.now()).toISOString(),
+    coverArt: songs[0]?.coverArt || pl.id,
+    ...(withSongs ? { entry: songs } : {}),
+  };
+}
+function addToPlaylist(user, pl, ids) {
+  pl.songIds ||= []; pl.snapshots ||= {};
+  let added = 0;
+  for (const rawId of ids) {
+    const id = String(rawId || '').split('~')[0];
+    if (!id) continue;
+    const rec = ensureRec(id);
+    if (rec) pl.snapshots[id] = snapshotOf(rec);
+    if (!pl.songIds.includes(id)) { pl.songIds.push(id); added++; }
+    if (isLikedPlaylist(pl)) setFavorite(user.id, id, true);
+  }
+  pl.changed = Date.now();
+  saveConfig();
+  return added;
+}
+
 async function starredSongs(userId) {
   const out = [], seen = new Set();
   for (const r of starredRecs()) {
@@ -1134,8 +1187,9 @@ async function subsonicApi(req, res, url, pathname) {
           songCount: registry[e.Id]?.childCount ?? 0, duration: 0,
           created: new Date().toISOString(), changed: new Date().toISOString(), coverArt: coverArtId(registry[e.Id]),
         }));
-        // 「我的收藏」不放进播放列表：收藏只走 getAlbumList2 type=starred / getStarred2，
-        // Rex 首页第三排拉的就是 starred，放进 getPlaylists 只会让收藏出现在最下面的播放列表行。
+        // 我们自己的「我的收藏」不放进播放列表（收藏走首页第三排 starred）；
+        // 但用户/Rex 创建的歌单（含「我喜欢」）要返回，否则 Rex 加歌后找不到歌单。
+        for (const pl of config.playlists || []) playlist.push(subPlaylist(pl, user.id, false));
         return subJson(res, { playlists: { playlist } });
       }
       case 'getPlaylist': {
@@ -1143,6 +1197,12 @@ async function subsonicApi(req, res, url, pathname) {
           const songs = await starredSongs(user.id);
           prefetchResolve(songs.slice(0, 3).map(x => registry[x.id]));
           return subJson(res, { playlist: { id: FAVORITES_PLAYLIST_ID, name: '我的收藏', owner: user.name, public: false, songCount: songs.length, duration: songs.reduce((a, x) => a + (x.duration || 0), 0), created: new Date().toISOString(), changed: new Date().toISOString(), coverArt: songs[0]?.coverArt || FAVORITES_PLAYLIST_ID, entry: songs } });
+        }
+        const userPl = (config.playlists || []).find(pl => pl.id === (q.get('id') || ''));
+        if (userPl) {
+          const songs = playlistSongs(userPl, user.id);
+          prefetchResolve(songs.slice(0, 3).map(x => registry[x.id]));
+          return subJson(res, { playlist: subPlaylist(userPl, user.id, true) });
         }
         const rec = registry[q.get('id') || ''];
         if (!rec) return subErr(res, 70, 'Playlist not found');
@@ -1191,10 +1251,53 @@ async function subsonicApi(req, res, url, pathname) {
         for (const key of ['id', 'albumId', 'artistId']) {
           for (const id of q.getAll(key)) setFavorite(user.id, id, method === 'star');
         }
-        console.log('[star]', method, user.name, ['id', 'albumId', 'artistId'].flatMap(k => q.getAll(k)).join(','));
+        console.log('[fav]', method, user.name, ['id', 'albumId', 'artistId'].flatMap(k => q.getAll(k)).join(','));
         return subJson(res, {});
       }
-      case 'setRating': return subJson(res, {});
+      case 'setRating': {
+        // Rex 点「收藏」可能走 setRating(rating=5) 而不是 star：rating>0 即收藏，0 取消
+        const id = q.get('id') || '';
+        const rating = Number(q.get('rating') || 0);
+        if (id) setFavorite(user.id, id, rating > 0);
+        console.log('[fav] setRating', user.name, id, 'rating=' + rating);
+        return subJson(res, {});
+      }
+      case 'createPlaylist': {
+        const name = clean(q.get('name') || '') || '新建播放列表';
+        const songIds = [...q.getAll('songId'), ...q.getAll('songIdToAdd')];
+        let pl = (config.playlists || []).find(x => x.name === name && x.owner === user.name);
+        if (!pl) {
+          pl = { id: 'rx-pl-' + sha(user.name + '|' + name + '|' + Date.now()), name, owner: user.name, public: true, songIds: [], snapshots: {}, created: Date.now(), changed: Date.now() };
+          config.playlists.push(pl);
+        }
+        const added = addToPlaylist(user, pl, songIds);
+        console.log('[fav] createPlaylist', user.name, pl.id, name, 'added=' + added, songIds.join(','));
+        return subJson(res, { playlist: subPlaylist(pl, user.id, true) });
+      }
+      case 'updatePlaylist': {
+        const pl = (config.playlists || []).find(x => x.id === (q.get('playlistId') || q.get('id') || ''));
+        if (!pl) { console.log('[fav] updatePlaylist not found', user.name, q.get('playlistId') || q.get('id')); return subJson(res, {}); }
+        if (q.get('name')) pl.name = clean(q.get('name'));
+        if (q.get('public') !== null) pl.public = q.get('public') !== 'false';
+        const addIds = q.getAll('songIdToAdd');
+        const added = addToPlaylist(user, pl, addIds);
+        const removeIdx = q.getAll('songIdToRemove').map(Number).filter(n => Number.isInteger(n) && n >= 0).sort((a, b) => b - a);
+        for (const i of removeIdx) {
+          const [removed] = (pl.songIds || []).splice(i, 1);
+          if (removed && isLikedPlaylist(pl)) setFavorite(user.id, removed, false);
+        }
+        pl.changed = Date.now(); saveConfig();
+        console.log('[fav] updatePlaylist', user.name, pl.id, pl.name, 'added=' + added, addIds.join(','), 'removedIdx=' + removeIdx.join(','));
+        return subJson(res, {});
+      }
+      case 'deletePlaylist': {
+        const id = q.get('id') || q.get('playlistId') || '';
+        const before = (config.playlists || []).length;
+        config.playlists = (config.playlists || []).filter(x => x.id !== id);
+        saveConfig();
+        console.log('[fav] deletePlaylist', user.name, id, 'deleted=' + (before - config.playlists.length));
+        return subJson(res, {});
+      }
       case 'scrobble': {
         const id = q.get('id') || '';
         if (id && q.get('submission') !== 'false') {
@@ -1219,6 +1322,11 @@ async function subsonicApi(req, res, url, pathname) {
             if (first) { poster = posterOf(registry[first.Id].raw); rec.raw.coverUrl = poster; saveRegistry(); }
           } catch { /* ignore */ }
         }
+        if (!poster) {
+          const pl = (config.playlists || []).find(x => x.id === id);
+          const first = pl ? ensureRec((pl.songIds || [])[0]) : null;
+          if (first) poster = posterOf(first.raw || {});
+        }
         if (!poster && id === FAVORITES_PLAYLIST_ID) poster = moduleIcon('xiaen.music');
         if (!poster && rec) poster = moduleIcon(rec.moduleId);
         if (poster) { res.writeHead(302, { location: poster }); return res.end(); }
@@ -1233,7 +1341,13 @@ async function subsonicApi(req, res, url, pathname) {
       case 'getLyricsBySongId': return subJson(res, { lyricsList: { structuredLyrics: [] } });
       case 'getPlayQueue': return subJson(res, { playQueue: { entry: [] } });
       case 'savePlayQueue': return subJson(res, {});
-      default: return subErr(res, 0, 'method not implemented: ' + method);
+      default: {
+        // 未知 method 返回 ok 而不是报错，避免客户端因一个不支持的调用放弃整条收藏流程；
+        // 打日志（不含 u/p/t/s 鉴权参数）方便下次看 Rex 实际调了什么
+        const keys = [...new Set([...q.keys()].filter(k => !['u', 'p', 't', 's', 'v', 'c', 'f'].includes(k)))];
+        console.log('[subsonic-unknown]', method, user.name, keys.map(k => k + '=' + q.getAll(k).join(',')).join(' '));
+        return subJson(res, {});
+      }
     }
   } catch (e) {
     console.error('[subsonic]', method, e.message);

@@ -1,5 +1,5 @@
 {
-  "version": "0.4.5",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.5/rexemby-v0.4.5.tgz",
-  "notes": "收藏不再放进播放列表，只走首页第三排 starred。"
+  "version": "0.4.6",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.6/rexemby-v0.4.6.tgz",
+  "notes": "收藏兼容 setRating 与「我喜欢」歌单，未知 Subsonic method 返回 ok 并打日志。"
 }
