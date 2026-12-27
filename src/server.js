@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.11';
+const APP_VERSION = '0.7.12';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2801,6 +2801,19 @@ async function checkForUpdate(manifestUrl) {
     url: String(m.url), notes: String(m.notes || ''), manifestUrl: String(manifestUrl),
   };
 }
+// 更新检查缓存：启动后与每小时后台查一次，面板 state 带上结果，
+// 有新版本时前端在「更多」/「在线更新」上显示小红点，不用手动点检查才知道。
+let updateCheckCache = { hasUpdate: false, latestVersion: null, notes: '', url: '', checkedAt: null };
+let updateChecking = false;
+async function refreshUpdateCheck() {
+  if (updateChecking) return updateCheckCache;
+  updateChecking = true;
+  try {
+    const r = await checkForUpdate(DEFAULT_UPDATE_MANIFEST_URL);
+    updateCheckCache = { hasUpdate: !!r.hasUpdate, latestVersion: r.latestVersion, notes: r.notes || '', url: r.url, checkedAt: Date.now() };
+    return { ...r, checkedAt: updateCheckCache.checkedAt };
+  } finally { updateChecking = false; }
+}
 // ---------- CK 登录服务扫码登录（面板内） ----------
 // 网易云/QQ/酷狗/咪咕/哔哩哔哩扫码统一走夏恩本地 CK 登录服务（与 RexEmby 同机，
 // 默认 http://127.0.0.1:3900）：POST /api/{p}/start 取码 -> 面板弹窗出二维码 ->
@@ -3206,6 +3219,7 @@ async function panelApi(req, res, url, pathname) {
   }
   if (!panelAuthed(req)) return sendJson(res, 401, { error: 'unauthorized' });
   if (pathname === '/api/panel/state') {
+    if (!updateCheckCache.checkedAt || Date.now() - updateCheckCache.checkedAt > 3600 * 1000) refreshUpdateCheck().catch(() => {});
     const base = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;
     return sendJson(res, 200, {
       overview: {
@@ -3215,6 +3229,7 @@ async function panelApi(req, res, url, pathname) {
         libraryCount: allLibraries().length, itemCount: Object.keys(registry).length,
         cacheCount: cache.size, userCount: config.users.length,
         updateManifestUrl: config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL,
+        update: updateCheckCache,
         ckLoginUrl: ckLoginBase(), ckLoginKeySet: !!ckLoginKey(),
         interfaces: [
           { name: 'Emby', url: base, desc: '音乐 / 有声书 / 播客库' },
@@ -3368,7 +3383,7 @@ async function panelApi(req, res, url, pathname) {
 
   if (pathname === '/api/panel/check-update' && req.method === 'POST') {
     try {
-      return sendJson(res, 200, await checkForUpdate(DEFAULT_UPDATE_MANIFEST_URL));
+      return sendJson(res, 200, await refreshUpdateCheck());
     } catch (e) { return sendJson(res, 400, { error: e.message }); }
   }
   if (pathname === '/api/panel/update' && req.method === 'POST') {
@@ -3569,6 +3584,7 @@ aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px
 .navbtn svg{flex:0 0 20px}
 .navbtn:hover{background:var(--panel2);color:var(--txt)}
 .morenav{display:none}
+.navbtn{position:relative}.reddot{position:absolute;top:8px;right:12px;width:9px;height:9px;border-radius:50%;background:#f43f5e;box-shadow:0 0 0 2px #fff;z-index:1}.inlinedot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#f43f5e;margin-left:7px;vertical-align:2px}
 .navbtn.on{background:linear-gradient(135deg,rgba(124,92,255,.14),rgba(59,130,246,.14));color:#5b3df0;box-shadow:inset 0 0 0 1px rgba(124,92,255,.25)}
 .sidefoot{margin-top:auto;padding:12px;border-radius:14px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--mut);line-height:1.7}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok);margin-right:6px;animation:pulse 2s infinite}
@@ -3664,6 +3680,7 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
   .navbtn.on{background:var(--grad);color:#fff;box-shadow:0 8px 18px rgba(124,92,255,.42)}
   .navbtn[data-tab=diag],.navbtn[data-tab=update],.navbtn[data-tab=logs]{display:none}
   .morenav{display:flex}
+  .reddot{top:3px;right:calc(50% - 17px)}
   .sidefoot{display:none}
   main{padding-bottom:112px}
   .topbar{padding:14px 18px}.topbar .sub{display:none}
@@ -3691,7 +3708,8 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
 <script>
-let S=null,tab='overview',UPD=null,UPDERR='';
+let S=null,tab='overview',UPD=null,UPDERR='',updAutoChecked=false;
+function hasUpd(){return !!((UPD&&UPD.hasUpdate)||(S&&S.overview&&S.overview.update&&S.overview.update.hasUpdate))}
 const lsGet=()=>{try{return localStorage.getItem('panelToken')||''}catch(e){return ''}};
 const lsSet=v=>{try{localStorage.setItem('panelToken',v)}catch(e){}};
 async function api(p,m,b,timeoutMs){
@@ -3813,7 +3831,7 @@ function loginSectionHtml(){
 function openMore(){tab='more';render()}
 function morePageHtml(){
   const items=TABS.filter(t=>['diag','update','logs'].includes(t[0]));
-  return '<div class="morepage">'+items.map(t=>'<button type="button" class="moreitem" onclick="tab=\\''+t[0]+'\\';render()"><span class="mic">'+ICONS[t[0]]+'</span><span class="mtx"><b>'+t[1]+'</b><span>'+t[2]+'</span></span><span class="chev">›</span></button>').join('')+'</div>';
+  return '<div class="morepage">'+items.map(t=>'<button type="button" class="moreitem" onclick="tab=\\''+t[0]+'\\';render()"><span class="mic">'+ICONS[t[0]]+'</span><span class="mtx"><b>'+t[1]+(t[0]==='update'&&hasUpd()?'<i class="inlinedot"></i>':'')+'</b><span>'+(t[0]==='update'&&hasUpd()?'有新版本 v'+esc((UPD&&UPD.latestVersion)||S.overview.update.latestVersion||'')+'，点开更新':t[2])+'</span></span><span class="chev">›</span></button>').join('')+'</div>';
 }
 async function render(){
   try{S=await api('/api/panel/state','GET',null,10000)}catch(e){
@@ -3825,8 +3843,8 @@ async function render(){
   const o=S.overview,cur=TABS.find(t=>t[0]===tab)||['more','更多','播放诊断、在线更新与日志'];
   let h='<div class="layout"><aside>'
     +'<div class="logo"><div><b>RexEmby</b><span>音乐 · 有声书 · 播客</span></div></div>'
-    +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" data-tab="'+t[0]+'" onclick="tab=\\''+t[0]+'\\';render()">'+ICONS[t[0]]+t[1]+'</button>').join('')
-    +'<button class="navbtn morenav'+(['more','diag','update','logs'].includes(tab)?' on':'')+'" onclick="openMore()"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>更多</button>'
+    +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" data-tab="'+t[0]+'" onclick="tab=\\''+t[0]+'\\';render()">'+ICONS[t[0]]+t[1]+(t[0]==='update'&&hasUpd()?'<i class="reddot"></i>':'')+'</button>').join('')
+    +'<button class="navbtn morenav'+(['more','diag','update','logs'].includes(tab)?' on':'')+'" onclick="openMore()"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>更多'+(hasUpd()?'<i class="reddot"></i>':'')+'</button>'
     +'<div class="sidefoot"><span class="dot"></span>服务运行中<br>版本 v'+esc(o.version||'?')+' · 已运行 '+fmtUp(o.uptimeSec)+'</div></aside>';
   h+='<div class="content"><div class="topbar"><div><h2>'+cur[1]+'</h2></div><span class="sub">'+cur[2]+'</span><div class="sp"></div>'
     +'<span class="pill"><span class="dot"></span><b>运行中</b> '+fmtUp(o.uptimeSec)+'</span>'
@@ -3959,19 +3977,21 @@ async function render(){
       +'<p class="hint">当前版本 <span class="badge">v'+esc(o.version||'?')+'</span></p>'
       +'<button class="act" style="font-size:17px;padding:15px 34px" onclick="checkUpdate()">检查更新</button>';
     if(UPDERR)h+='<p style="color:var(--bad);margin:16px 0 0">'+esc(UPDERR)+'</p>';
-    if(UPD){
-      if(UPD.hasUpdate){
+    const updInfo=UPD||(o.update&&o.update.hasUpdate?{hasUpdate:true,latestVersion:o.update.latestVersion,notes:o.update.notes,url:o.update.url}:null);
+    if(updInfo){
+      if(updInfo.hasUpdate){
         h+='<div style="margin-top:20px;padding:18px;border:1px solid var(--line);border-radius:14px;background:var(--panel2)">'
-          +'<p style="margin:0 0 6px;font-size:17px"><b>发现新版本 v'+esc(UPD.latestVersion)+'</b></p>'
-          +(UPD.notes?'<p class="hint" style="white-space:pre-wrap;margin:0 0 14px">'+esc(UPD.notes)+'</p>':'')
-          +'<button class="act" style="font-size:16px;padding:13px 30px" onclick="doUpdateUrl(UPD.url)">立即更新到 v'+esc(UPD.latestVersion)+'</button></div>';
+          +'<p style="margin:0 0 6px;font-size:17px"><b>发现新版本 v'+esc(updInfo.latestVersion)+'</b></p>'
+          +(updInfo.notes?'<p class="hint" style="white-space:pre-wrap;margin:0 0 14px">'+esc(updInfo.notes)+'</p>':'')
+          +'<button class="act" style="font-size:16px;padding:13px 30px" onclick="doUpdateUrl(\\'"+esc(updInfo.url)+\\')">立即更新到 v'+esc(updInfo.latestVersion)+'</button></div>';
       }else{
-        h+='<p style="color:var(--ok);margin:16px 0 0">已是最新版本（v'+esc(UPD.latestVersion)+'）</p>';
+        h+='<p style="color:var(--ok);margin:16px 0 0">已是最新版本（v'+esc(updInfo.latestVersion)+'）</p>';
       }
     }
     h+='</div>';
   }
   document.getElementById('app').innerHTML=h+'</main></div></div>';
+  if(!updAutoChecked){updAutoChecked=true;api('/api/panel/check-update','POST',{},25000).then(r=>{if(r&&!r.error){UPD=r;if(r.hasUpdate)render()}}).catch(()=>{})}
   }catch(e){showLoadError('页面渲染出错：'+(e&&e.message?e.message:e))}
 }
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()},10000);if(r.token)lsSet(r.token);render()}catch(e){alert(e===401?'登录失败：密码不对':'登录失败：'+(e&&e.message?e.message:e))}}
@@ -4029,4 +4049,6 @@ server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST
   setTimeout(async () => { await ensureHubModules().catch(() => {}); await checkBundleUpdate().catch(() => {});
     for (const l of absLibs()) { try { await absCollect(l); } catch { /* ignore */ } } }, 1000).unref?.();
   setInterval(() => { ensureHubModules(true).catch(() => {}); checkBundleUpdate().catch(() => {}); }, 6 * 3600 * 1000).unref?.();
+  setTimeout(() => refreshUpdateCheck().catch(() => {}), 3000).unref?.();
+  setInterval(() => refreshUpdateCheck().catch(() => {}), 3600 * 1000).unref?.();
 });
