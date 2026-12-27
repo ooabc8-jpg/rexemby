@@ -1,1 +1,1 @@
-{"version": "0.7.23", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.23/rexemby-v0.7.23.tgz", "sha256": "9b9cbbcab42211ea3311d96d3f6608449421fcc58b83a292d219a6a67083aea1", "notes": "合并 PR #1：媒体库/模块管理分组白卡+彩色图标，修模块开关自动保存与默认密码标签。"}
+{"version": "0.7.24", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.24/rexemby-v0.7.24.tgz", "sha256": "29f7397e2c8f46cafceb0cda527e8c90f81f2081413f20d8788f0b49afe8504e", "notes": "修面板对齐（更多页图标/媒体库开关）、账号改名改密、导航切换丝滑。"}

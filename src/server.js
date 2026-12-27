@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.23';
+const APP_VERSION = '0.7.24';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule, PyModule } = require('./runtime');
@@ -4159,12 +4159,27 @@ async function panelApi(req, res, url, pathname) {
   }
   if (pathname === '/api/panel/user' && req.method === 'POST') {
     const body = await readBody(req);
-    if (!body.name || !body.password) return sendJson(res, 400, { error: 'name/password required' });
-    const exist = config.users.find(u => u.name === body.name);
-    if (exist) exist.password = hashPassword(body.password);
-    else config.users.push({ id: 'user-' + sha(body.name).slice(0, 8), name: body.name, password: hashPassword(body.password) });
+    const name = String(body.name || '').trim();
+    if (!name) return sendJson(res, 400, { error: '用户名不能为空' });
+    if (name.length > 64) return sendJson(res, 400, { error: '用户名太长' });
+    // 带 id = 改已有账号（可改名，密码留空不改）；不带 id = 新建（同名则改其密码，兼容旧面板）
+    if (body.id) {
+      const target = config.users.find(u => u.id === body.id);
+      if (!target) return sendJson(res, 404, { error: '账号不存在，刷新面板再试' });
+      if (config.users.some(u => u.id !== target.id && u.name === name)) return sendJson(res, 400, { error: '这个名字已被其他账号占用' });
+      const renamed = target.name !== name;
+      target.name = name;
+      if (body.password) target.password = hashPassword(body.password);
+      saveConfig();
+      return sendJson(res, 200, { ok: true, renamed, id: target.id, name: target.name });
+    }
+    if (!body.password) return sendJson(res, 400, { error: '新建账号要填密码（改已有账号请先点选账号行）' });
+    const exist = config.users.find(u => u.name === name);
+    if (exist) { exist.password = hashPassword(body.password); saveConfig(); return sendJson(res, 200, { ok: true, id: exist.id, name }); }
+    const id = 'user-' + sha(name + ':' + Date.now()).slice(0, 8);
+    config.users.push({ id, name, password: hashPassword(body.password) });
     saveConfig();
-    return sendJson(res, 200, { ok: true });
+    return sendJson(res, 200, { ok: true, created: true, id, name });
   }
   return sendJson(res, 404, { error: 'not found' });
 }

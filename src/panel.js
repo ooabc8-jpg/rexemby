@@ -7,7 +7,11 @@ function panelHtmlBuild() {
 <title>RexEmby 管理台</title><style>
 :root{--bg:#F2F2F7;--panel:#FFFFFF;--panel2:#F2F2F7;--line:#E5E5EA;--txt:#1C1C1E;--mut:#8E8E93;--acc1:#007AFF;--acc2:#007AFF;--grad:#007AFF;--ok:#34C759;--bad:#FF3B30;--r:18px}
 *{box-sizing:border-box}html,body{margin:0;padding:0}
-body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--bg);color:var(--txt);min-height:100vh}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--bg);color:var(--txt);min-height:100vh;-webkit-tap-highlight-color:transparent}
+button{touch-action:manipulation}
+@keyframes pagein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+main.pagein{animation:pagein .24s cubic-bezier(.32,.72,.24,1)}
+@media(prefers-reduced-motion:reduce){main.pagein{animation:none}.navbtn,.navbtn svg{transition:none}}
 #app{position:relative;z-index:1}
 .layout{display:flex;min-height:100vh}
 aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px 16px;display:flex;flex-direction:column;gap:6px;background:rgba(255,255,255,.85);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-right:1px solid var(--line)}
@@ -15,8 +19,10 @@ aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px
 .logo .mark{width:44px;height:44px;border-radius:14px;background:var(--grad);display:flex;align-items:center;justify-content:center;box-shadow:none;flex:0 0 44px}
 .logo b{font-size:19px;letter-spacing:.3px;display:block;line-height:1.15}
 .logo span{font-size:12px;color:var(--mut)}
-.navbtn{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:none;border:0;color:var(--mut);font-size:15px;padding:12px 14px;border-radius:13px;cursor:pointer;transition:.18s}
-.navbtn svg{flex:0 0 20px}
+.navbtn{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:none;border:0;color:var(--mut);font-size:15px;padding:12px 14px;border-radius:13px;cursor:pointer;transition:background .22s,color .22s,transform .15s}
+.navbtn:active{transform:scale(.96)}
+.navbtn svg{flex:0 0 20px;transition:transform .22s cubic-bezier(.32,.72,.24,1)}
+.navbtn.on svg{transform:scale(1.08)}
 .navbtn:hover{background:var(--panel2);color:var(--txt)}
 .morenav{display:none}
 .navbtn{position:relative}.reddot{position:absolute;top:8px;right:12px;width:9px;height:9px;border-radius:50%;background:#f43f5e;box-shadow:0 0 0 2px #fff;z-index:1}.inlinedot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#f43f5e;margin-left:7px;vertical-align:2px}
@@ -104,6 +110,7 @@ input[type=number],input[type=file]{width:100%;background:#F2F2F7;color:var(--tx
 .bkrow .meta{min-width:0;flex:1}.bkrow .meta b{display:block;font-size:13.5px;word-break:break-all}.bkrow .meta small{color:var(--mut);font-size:12px}
 .bkbtns{display:flex;gap:8px;flex:none}.bkbtns button{margin:0;padding:7px 14px;font-size:13px;border-radius:10px}
 .switchrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.switchrow .lab{font-size:14px;font-weight:600}.switchrow .mut{color:var(--mut);font-size:13px;margin-left:auto}
+.swline{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .bdrow{padding:10px 0;border-bottom:1px solid #eef0f6}.bdrow .lab{color:var(--mut);font-size:13px;margin-bottom:4px}.bdrow .val{font-size:15px;line-height:1.7;word-break:break-all}.bdrow .val.mono{font-family:ui-monospace,Menlo,monospace;font-size:13.5px}
 button.bdcheck{background:#007AFF;color:#fff;border:0;border-radius:12px;padding:12px 26px;font-size:15px;font-weight:600;cursor:pointer;margin-top:16px;box-shadow:none;font-family:inherit}button.bdcheck:disabled{opacity:.55;cursor:default}
 details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0;list-style:none}details.bdadv summary::-webkit-details-marker{display:none}details.bdadv summary::before{content:'▸ '}details.bdadv[open] summary::before{content:'▾ '}
@@ -184,7 +191,8 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 .addrow{display:block;width:100%;text-align:left;background:none;border:0;border-top:.5px solid var(--line);color:#007AFF;font-size:15px;padding:14px 0;cursor:pointer;font-family:inherit}
 .morepage{gap:0;background:var(--panel);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.04)}
 .morepage .moreitem{border:0;border-radius:0;box-shadow:none;padding:12px 16px;min-height:52px;background:var(--panel)}
-.morepage .moreitem+.moreitem{border-top:.5px solid var(--line);margin-left:64px;padding-left:0;width:calc(100% - 64px)}
+.morepage .moreitem{position:relative}
+.morepage .moreitem+.moreitem::before{content:"";position:absolute;top:0;left:64px;right:0;border-top:.5px solid var(--line);pointer-events:none}
 .morepage .moreitem .mic{width:36px;height:36px;flex:0 0 36px;border-radius:9px;color:#fff}
 .morepage .moreitem:nth-child(1) .mic{background:#34C759}.morepage .moreitem:nth-child(2) .mic{background:#007AFF}.morepage .moreitem:nth-child(3) .mic{background:#8E8E93}
 .morepage .moreitem .chev{color:#C7C7CC}
@@ -232,7 +240,7 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
   .xcard>h3::after{content:"›";margin-left:8px;color:#C7C7CC;font-size:20px;font-weight:400;flex:none;line-height:1}
   .xcard.open>h3::after{content:"⌄"}
   .cardsub{display:block;color:var(--mut);font-size:12.5px;font-weight:400;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .xcard:not(.open)>*:not(h3){display:none}
+  .xcard:not(.open)>*:not(h3){display:none!important}
   .xcard.open{padding-bottom:16px}
   .xcard.open>*:not(h3){margin-left:16px;margin-right:16px}
   .xcard.open>.plats{margin-left:16px;margin-right:16px}
@@ -250,7 +258,7 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
 <script>
-let S=null,tab='overview',UPD=null,UPDERR='',updAutoChecked=false;const PYOPEN={};
+let S=null,tab='overview',UPD=null,UPDERR='',updAutoChecked=false,EDITUID='';const PYOPEN={},SCROLLY={};
 function hasUpd(){return !!((UPD&&UPD.hasUpdate)||(S&&S.overview&&S.overview.update&&S.overview.update.hasUpdate))}
 const lsGet=()=>{try{return localStorage.getItem('panelToken')||''}catch(e){return ''}};
 const lsSet=v=>{try{localStorage.setItem('panelToken',v)}catch(e){}};
@@ -385,32 +393,58 @@ function loginSectionHtml(){
     +'<button type="button" class="act" onclick="saveCkLogin()">保存 CK 登录配置</button></div></div>';
   return h;
 }
-function openMore(){tab='more';render()}
+function openMore(){goTab('more')}
+const stateKey=s=>{try{return JSON.stringify(s,(k,v)=>k==='uptimeSec'?0:v)}catch(e){return ''}};
+// 导航切换：先用已加载数据立即换页（不等接口），再后台刷新数据，有变化才无动画重绘并保持滚动位置
+function goTab(t){
+  if(t===tab){window.scrollTo({top:0,behavior:'smooth'});return}
+  SCROLLY[tab]=window.scrollY||0;
+  tab=t;
+  if(!S){render();return}
+  paint(true);
+  window.scrollTo(0,SCROLLY[t]||0);
+  const before=stateKey(S);
+  api('/api/panel/state','GET',null,10000).then(ns=>{
+    if(tab!==t||!ns||!ns.overview)return;
+    const changed=stateKey(ns)!==before;
+    S=ns;
+    if(!changed)return;
+    const ae=document.activeElement;
+    if(ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName))return;
+    if(document.getElementById('qrmask'))return;
+    const y=window.scrollY||0;
+    paint(false);
+    window.scrollTo(0,y);
+  }).catch(()=>{});
+}
 function morePageHtml(){
   const items=TABS.filter(t=>['diag','update','logs'].includes(t[0]));
-  return '<div class="morepage">'+items.map(t=>'<button type="button" class="moreitem" onclick="tab=\\''+t[0]+'\\';render()"><span class="mic">'+ICONS[t[0]]+'</span><span class="mtx"><b>'+t[1]+(t[0]==='update'&&hasUpd()?'<i class="inlinedot"></i>':'')+'</b><span>'+(t[0]==='update'&&hasUpd()?'有新版本 v'+esc((UPD&&UPD.latestVersion)||S.overview.update.latestVersion||'')+'，点开更新':t[2])+'</span></span><span class="chev">›</span></button>').join('')+'</div>';
+  return '<div class="morepage">'+items.map(t=>'<button type="button" class="moreitem" onclick="goTab(\\''+t[0]+'\\')"><span class="mic">'+ICONS[t[0]]+'</span><span class="mtx"><b>'+t[1]+(t[0]==='update'&&hasUpd()?'<i class="inlinedot"></i>':'')+'</b><span>'+(t[0]==='update'&&hasUpd()?'有新版本 v'+esc((UPD&&UPD.latestVersion)||S.overview.update.latestVersion||'')+'，点开更新':t[2])+'</span></span><span class="chev">›</span></button>').join('')+'</div>';
 }
 async function render(){
   try{S=await api('/api/panel/state','GET',null,10000)}catch(e){
     if(e!==401){showLoadError(e&&e.message?e.message:String(e));return}
     document.getElementById('app').innerHTML='<div class="loginwrap"><div class="logincard"><div class="mark">'+PLAY+'</div><h1>RexEmby 管理台</h1><p>音乐 · 有声书 · 播客</p><input id="pw" type="password" placeholder="面板密码" onkeydown="if(event.key===\\'Enter\\')login()"><button class="act" onclick="login()">登 录</button></div></div>';
     const pw=document.getElementById('pw');if(pw)pw.focus();return}
+  paint(false);
+}
+function paint(anim){
   try{
   if(!S||!S.overview||!Array.isArray(S.modules))throw new Error('服务返回的数据不完整');
   const o=S.overview,cur=TABS.find(t=>t[0]===tab)||['more','更多','播放诊断、在线更新与日志'];
   let h='<div class="layout"><aside>'
     +'<div class="logo"><div><b>RexEmby</b><span>音乐 · 有声书 · 播客</span></div></div>'
-    +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" data-tab="'+t[0]+'" onclick="tab=\\''+t[0]+'\\';render()">'+ICONS[t[0]]+t[1]+(t[0]==='update'&&hasUpd()?'<i class="reddot"></i>':'')+'</button>').join('')
+    +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" data-tab="'+t[0]+'" onclick="goTab(\\''+t[0]+'\\')">'+ICONS[t[0]]+t[1]+(t[0]==='update'&&hasUpd()?'<i class="reddot"></i>':'')+'</button>').join('')
     +'<button class="navbtn morenav'+(['more','diag','update','logs'].includes(tab)?' on':'')+'" onclick="openMore()"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>更多'+(hasUpd()?'<i class="reddot"></i>':'')+'</button>'
     +'<div class="sidefoot"><span class="dot"></span>服务运行中<br>版本 v'+esc(o.version||'?')+' · 已运行 '+fmtUp(o.uptimeSec)+'</div></aside>';
   h+='<div class="content"><div class="topbar"><div><h2>'+cur[1]+'</h2></div><span class="sub">'+cur[2]+'</span><div class="sp"></div>'
     +'<span class="pill"><span class="dot"></span><b>运行中</b> '+fmtUp(o.uptimeSec)+'</span>'
-    +'<button class="refresh" onclick="render()">刷新</button></div><main>'
+    +'<button class="refresh" onclick="render()">刷新</button></div><main'+(anim?' class="pagein"':'')+'>'
     +'<div class="mtitle"><h1>'+cur[1]+'</h1><span class="runpill"><i></i>运行中 · '+fmtUp(o.uptimeSec)+'</span></div>';
   if(tab==='more'){
     h+=morePageHtml();
   }else if(tab==='overview'){
-    if(o.security&&o.security.defaultAdmin)h+='<div class="alertrow" onclick="tab=\\'users\\';render()"><span style="font-size:20px">⚠️</span><div class="atx"><b>默认账号未改密码</b><span>播放账号还是 admin/admin，点这里去改</span></div><span class="chev">›</span></div>';
+    if(o.security&&o.security.defaultAdmin)h+='<div class="alertrow" onclick="goTab(\\'users\\')"><span style="font-size:20px">⚠️</span><div class="atx"><b>默认账号未改密码</b><span>播放账号还是 admin/admin，点这里去改</span></div><span class="chev">›</span></div>';
     h+='<div class="stats stats3">'
       +stat(ICONS.modules,GRADS[0],o.enabledModules+' / '+o.moduleCount,'启用模块')
       +stat(ICONS.overview,GRADS[1],o.libraryCount,'媒体库')
@@ -423,7 +457,7 @@ async function render(){
       +'<table class="svctable"><thead><tr><th>协议</th><th>地址</th><th>说明</th></tr></thead><tbody>'
       +o.interfaces.map(i=>'<tr><td><b>'+esc(i.name)+'</b></td><td class="mono copy" title="点击复制" onclick="navigator.clipboard&&navigator.clipboard.writeText(\\''+esc(i.url)+'\\');this.style.color=\\'#34d399\\'">'+esc(i.url)+'</td><td style="color:var(--mut)">'+esc(i.desc)+'</td></tr>').join('')
       +'</tbody></table></div>';
-    h+='<div class="seclabel">模块</div><div class="allmods" onclick="tab=\\'modules\\';render()">查看全部模块<span>'+o.enabledModules+' / '+o.moduleCount+' 已启用</span><span class="chev">›</span></div>';
+    h+='<div class="seclabel">模块</div><div class="allmods" onclick="goTab(\\'modules\\')">查看全部模块<span>'+o.enabledModules+' / '+o.moduleCount+' 已启用</span><span class="chev">›</span></div>';
   }
   if(tab==='modules'){
     const pyOn=!S.overview||S.overview.pySourcesEnabled!==false;
@@ -511,12 +545,12 @@ async function render(){
       +Object.keys(catName).map(k=>'<div class="kv"><span>'+catName[k]+'</span><b>'+(cats[k]?.count||0)+' 条 · '+fmtB(cats[k]?.bytes||0)+' · 命中 '+(cats[k]?.hits||0)+'</b></div>').join('')
       +'<button class="ghost" onclick="cacheRefresh()">刷新全部库</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-top:16px" onclick="cacheClear()">一键清理缓存</button></div>'
       +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#FF9500',RI.bolt)+'<span class="htx"><span>下一首 / 下一集预加载</span><span class="cardsub">'+(pl.enabled?'已开启':'已关闭')+' · 触发 '+(pl.triggered||0)+' 次</span></span></h3><p class="hint">当前开始播放即后台预解析下一首/下一集取址（只 1 个），连播切歌秒开。</p>'
-      +'<div style="display:flex;align-items:center;gap:14px"><label class="switch"><input type="checkbox" id="preloadsw"'+(pl.enabled?' checked':'')+' onchange="setPreload(this.checked)"><i></i></label>'
+      +'<div class="swline"><label class="switch"><input type="checkbox" id="preloadsw"'+(pl.enabled?' checked':'')+' onchange="setPreload(this.checked)"><i></i></label>'
       +'<span>已触发 '+(pl.triggered||0)+' 次 · 命中 '+(pl.hits||0)+' 次</span></div>'
       +((pl.last||[]).length?'<div style="margin-top:14px">'+pl.last.map(r=>'<div class="kv"><span>'+esc(r.from)+' → '+esc(r.next)+'</span><b>'+(r.ok===null?'预加载中':r.ok?'已就绪':'失败')+'</b></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有预加载记录，播放一首后这里会显示。</p>')
       +'</div>'
       +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#32ADE6',RI.dl)+'<span class="htx"><span>下载缓存</span><span class="cardsub">'+(dl.count||0)+' 个文件 · 上限 '+(dl.maxMB||2048)+' MB</span></span></h3><p class="hint">播放过的歌曲/章节后台下载到服务器本地，再播直接走本地文件，出声快、不重复拉上游。HLS 不缓存，超上限按最久未播自动清理。</p>'
-      +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="dlsw"'+(dl.enabled?' checked':'')+' onchange="saveDownloads()"><i></i></label>'
+      +'<div class="swline"><label class="switch"><input type="checkbox" id="dlsw"'+(dl.enabled?' checked':'')+' onchange="saveDownloads()"><i></i></label>'
       +'<span>'+(dl.count||0)+' 个文件 · '+fmtB(dl.bytes||0)+(dl.downloading?' · 下载中 '+dl.downloading:'')+'</span></div>'
       +'<label class="fl">缓存上限（MB）</label><input id="dlmax" type="number" min="64" step="64" value="'+esc(dl.maxMB||2048)+'">'
       +'<button class="act" onclick="saveDownloads()">保存</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-left:10px" onclick="clearDownloads()">清空下载缓存</button>'
@@ -555,10 +589,10 @@ async function render(){
   if(tab==='users'){
     const defAdmin=!!(o.security&&o.security.defaultAdmin);
     h+='<div class="two"><div class="card usercard"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点一行展开改密。</p>'
-      +'<div class="userrows">'+S.users.map(u=>'<div class="userrow" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span><div class="utx"><b>'+esc(u.name)+'</b><small>Emby · Subsonic · Audiobookshelf</small></div>'+((defAdmin&&u.name==='admin')?'<span class="defcap">默认密码</span>':'')+'<button type="button" class="danger userdel" style="display:none" onclick="event.stopPropagation();delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button><span class="chev">›</span></div>').join('')+'</div>'
+      +'<div class="userrows">'+S.users.map(u=>'<div class="userrow" data-id="'+esc(u.id)+'" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span><div class="utx"><b>'+esc(u.name)+'</b><small>Emby · Subsonic · Audiobookshelf</small></div>'+((defAdmin&&u.name==='admin')?'<span class="defcap">默认密码</span>':'')+'<button type="button" class="danger userdel" style="display:none" onclick="event.stopPropagation();delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button><span class="chev">›</span></div>').join('')+'</div>'
       +'<button type="button" class="addrow" onclick="newUser()">＋ 新建播放账号</button>'
-      +'<div class="userform"><label class="fl">用户名</label><input id="un" type="text">'
-      +'<label class="fl">密码（新建或改密）</label><input id="up" type="password">'
+      +'<div class="userform"><label class="fl">用户名（点上方账号后可改名）</label><input id="un" type="text" autocomplete="off">'
+      +'<label class="fl">密码（新建必填；改名/不改密可留空）</label><input id="up" type="password" autocomplete="new-password" placeholder="留空 = 不改密码">'
       +'<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="act" onclick="saveUser()">保存账号</button><button type="button" class="ghost" onclick="newUser()">添加账号</button></div></div></div>'
       +'<div class="card seccard"><h3><span class="bar"></span>管理台安全</h3>'
       +'<div class="irow" style="cursor:pointer" onclick="toggleSec(this)"><div class="itx"><b>修改面板密码</b><small>登录本管理台用的密码</small></div><span class="chev" style="color:#C7C7CC;font-size:20px">›</span></div>'
@@ -626,16 +660,16 @@ async function render(){
   }catch(e){showLoadError('页面渲染出错：'+(e&&e.message?e.message:e))}
 }
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()},10000);if(r.token)lsSet(r.token);render()}catch(e){alert(e===401?'登录失败：密码不对':'登录失败：'+(e&&e.message?e.message:e))}}
-async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
+async function savePanelPw(){const next=document.getElementById('pn').value;if(!next||next.length<4)return alert('新面板密码至少 4 位');try{const r=await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next});if(r.error)return alert('修改失败：'+r.error);alert('面板密码已修改')}catch(e){alert(e===401?'修改失败：当前面板密码不对':'修改失败：'+(e.message||e))}}
 function toggleParams(btn){const mod=btn.closest('.mod');const body=mod?mod.querySelector(':scope>.pbody'):btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2);const ch=mod&&mod.querySelector('.chevbtn');if(ch){ch.textContent=open?'⌄':'›';ch.setAttribute('aria-expanded',open)}}
 function toggleDetail(btn){const mod=btn.closest('.mod');const body=mod&&mod.querySelector(':scope>.pbody');if(!body)return;const open=body.classList.toggle('open');btn.textContent=open?'⌄':'›';btn.setAttribute('aria-expanded',open);const pt=mod.querySelector('.ptoggle');if(pt){pt.setAttribute('aria-expanded',open);pt.textContent=(open?'▾ ':'▸ ')+pt.textContent.slice(2)}}
 function toggleCardHead(el){el.closest('.card').classList.toggle('open')}
 function toggleSec(el){el.closest('.card').classList.toggle('open')}
 function togglePy(btn,id){const body=btn.nextElementSibling;const open=body.classList.toggle('open');PYOPEN[id]=open;btn.setAttribute('aria-expanded',open);const ch=btn.querySelector('.pychev');if(ch)ch.textContent=open?'▾':'▸'}
 function toggleDesc(btn){const lab=btn.closest('label');const d=lab&&lab.nextElementSibling&&lab.nextElementSibling.nextElementSibling;if(d&&d.classList.contains('d'))btn.setAttribute('aria-expanded',d.classList.toggle('open'))}
-function newUser(){document.querySelectorAll('.userrow').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');const card=document.querySelector('.usercard');if(card)card.classList.add('formopen');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
-function pickUser(el){document.querySelectorAll('.userrow').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.querySelector('.userdel');if(d)d.style.display='';const card=document.querySelector('.usercard');if(card)card.classList.add('formopen');document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
-async function saveUser(){await api('/api/panel/user','POST',{name:document.getElementById('un').value,password:document.getElementById('up').value});alert('已保存');render()}
+function newUser(){EDITUID='';document.querySelectorAll('.userrow').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');const card=document.querySelector('.usercard');if(card)card.classList.add('formopen');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
+function pickUser(el){EDITUID=el.dataset.id||'';document.querySelectorAll('.userrow').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.querySelector('.userdel');if(d)d.style.display='';const card=document.querySelector('.usercard');if(card)card.classList.add('formopen');document.getElementById('un').value=el.dataset.name;document.getElementById('up').value='';document.getElementById('un').focus()}
+async function saveUser(){const name=document.getElementById('un').value.trim();const password=document.getElementById('up').value;if(!name)return alert('先填用户名');if(!EDITUID&&!password)return alert('新建账号要填密码（改已有账号请先点上方那一行）');try{const r=await api('/api/panel/user','POST',{id:EDITUID||undefined,name,password});if(r.error)return alert('保存失败：'+r.error);EDITUID='';alert(r.renamed?'已改名，密码'+(password?'已更新':'未改'):r.created?'账号已新建':'已保存，密码已更新');render()}catch(e){alert('保存失败：'+(e===401?'登录已过期，重新登录面板':e.message||e))}}
 async function renameModule(id){const mod=S.modules.find(m=>m.id===id);if(!mod)return;const name=prompt('给模块改个名字（留空恢复原名：'+(mod.originalTitle||mod.title)+'）',mod.title);if(name===null)return;try{const r=await api('/api/panel/module','POST',{id,title:name.trim()});if(r.error)return alert('改名失败：'+r.error);render()}catch(e){alert('改名失败：'+e.message)}}
 async function saveModule(id,silent){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
