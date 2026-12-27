@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.13';
+const APP_VERSION = '0.7.14';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -408,6 +408,301 @@ function favoriteAtOf(itemId) {
   return at || null;
 }
 
+// ---------- v0.7.14：下载缓存 / 定时备份 / 播放统计 / 续播同步 / 歌单导入导出 ----------
+config.downloadCache = { enabled: true, maxMB: 2048, ...(config.downloadCache || {}) };
+config.backup = { enabled: true, intervalHours: 24, keep: 7, lastAt: 0, lastError: '', ...(config.backup || {}) };
+const DOWNLOADS_DIR = path.join(DATA, 'downloads');
+const BACKUPS_DIR = path.join(DATA, 'backups', 'auto');
+fs.mkdirSync(DOWNLOADS_DIR, { recursive: true }); fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+const DOWNLOADS_FILE = path.join(DATA, 'downloads.json');
+let downloadIndex = {};
+try { downloadIndex = JSON.parse(fs.readFileSync(DOWNLOADS_FILE, 'utf8')); } catch { downloadIndex = {}; }
+const saveDownloadIndex = makeSaver(DOWNLOADS_FILE, () => downloadIndex);
+const downloadInflight = new Map();
+function downloadCfg() { config.downloadCache = { enabled: true, maxMB: 2048, ...(config.downloadCache || {}) }; return config.downloadCache; }
+function downloadInfo() {
+  const items = Object.values(downloadIndex).filter(x => x && x.file);
+  return { enabled: downloadCfg().enabled !== false, maxMB: Number(downloadCfg().maxMB || 2048),
+    count: items.length, bytes: items.reduce((a, x) => a + Number(x.size || 0), 0),
+    downloading: downloadInflight.size,
+    recent: items.sort((a, b) => (b.lastAccess || b.at || 0) - (a.lastAccess || a.at || 0)).slice(0, 10)
+      .map(x => ({ id: x.id, title: x.title || '', size: x.size || 0, container: x.container || '', at: x.at || 0 })) };
+}
+async function pruneDownloadCache() {
+  const max = Math.max(64, Number(downloadCfg().maxMB || 2048)) * 1024 * 1024;
+  let items = Object.values(downloadIndex).filter(x => x?.file).sort((a, b) => (a.lastAccess || a.at || 0) - (b.lastAccess || b.at || 0));
+  let total = items.reduce((a, x) => a + Number(x.size || 0), 0);
+  for (const x of items) {
+    if (total <= max) break;
+    try { await fs.promises.unlink(path.join(DOWNLOADS_DIR, path.basename(x.file))); } catch { /* gone */ }
+    total -= Number(x.size || 0); delete downloadIndex[x.id];
+  }
+  saveDownloadIndex();
+}
+function cachedDownload(rec) {
+  const x = downloadIndex[rec.id];
+  if (!x?.file) return null;
+  const file = path.join(DOWNLOADS_DIR, path.basename(x.file));
+  try { const st = fs.statSync(file); if (st.isFile() && st.size > 0) return { ...x, path: file, size: st.size }; } catch { /* stale */ }
+  delete downloadIndex[rec.id]; saveDownloadIndex(); return null;
+}
+async function serveDownloaded(req, res, rec, hit) {
+  scheduleNextPreload(rec);
+  hit.lastAccess = Date.now(); downloadIndex[rec.id] = { ...downloadIndex[rec.id], lastAccess: hit.lastAccess }; saveDownloadIndex();
+  const range = String(req.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
+  let start = 0, end = hit.size - 1, status = 200;
+  if (range && (range[1] || range[2])) {
+    if (range[1]) start = Number(range[1]); else start = Math.max(0, hit.size - Number(range[2] || 0));
+    if (range[1] && range[2]) end = Math.min(hit.size - 1, Number(range[2]));
+    if (!(start >= 0 && start < hit.size && end >= start)) { res.writeHead(416, { 'content-range': 'bytes */' + hit.size }); return res.end(); }
+    status = 206;
+  }
+  const headers = { 'content-type': MIME[hit.container] || hit.contentType || 'audio/mpeg', 'accept-ranges': 'bytes',
+    'content-length': end - start + 1, 'x-rexemby-cache': 'download' };
+  if (status === 206) headers['content-range'] = `bytes ${start}-${end}/${hit.size}`;
+  res.writeHead(status, headers);
+  if (req.method === 'HEAD') return res.end();
+  const stream = fs.createReadStream(hit.path, { start, end });
+  req.on('close', () => stream.destroy());
+  stream.on('error', () => { if (!res.destroyed) res.destroy(); });
+  stream.pipe(res);
+}
+function queueDownload(rec, resolved) {
+  if (downloadCfg().enabled === false || !rec || rec.entryId || downloadInflight.has(rec.id) || cachedDownload(rec)) return;
+  let playUrl = String(resolved?.url || '');
+  if (playUrl.startsWith('//')) playUrl = 'https:' + playUrl;
+  if (!/^https?:\/\//i.test(playUrl) || /mpegurl|\.m3u8(?:\?|#|$)/i.test(playUrl)) return; // HLS 不落盘
+  const job = (async () => {
+    const container = containerOf(playUrl);
+    const file = sha(rec.moduleId + '|' + rec.link) + '.' + container;
+    const dest = path.join(DOWNLOADS_DIR, file), tmp = dest + '.tmp';
+    const resp = await fetch(playUrl, { headers: { ...(resolved.customHeaders || {}) }, redirect: 'follow', signal: AbortSignal.timeout(10 * 60 * 1000) });
+    if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+    const declared = Number(resp.headers.get('content-length') || 0);
+    if (declared > 500 * 1024 * 1024) throw new Error('file too large');
+    const out = fs.createWriteStream(tmp); let size = 0;
+    try {
+      for await (const chunk of resp.body) {
+        size += chunk.length;
+        if (size > 500 * 1024 * 1024) throw new Error('file too large');
+        if (!out.write(chunk)) await new Promise(r => out.once('drain', r));
+      }
+      await new Promise((resolve, reject) => out.end(err => err ? reject(err) : resolve()));
+    } catch (e) { out.destroy(); try { await fs.promises.unlink(tmp); } catch { /* ignore */ } throw e; }
+    if (!size) { try { await fs.promises.unlink(tmp); } catch { /* ignore */ } return; }
+    await fs.promises.rename(tmp, dest);
+    downloadIndex[rec.id] = { id: rec.id, moduleId: rec.moduleId, link: rec.link, title: clean(rec.raw?.title || rec.raw?.name),
+      file, size, container, contentType: resp.headers.get('content-type') || '', at: Date.now(), lastAccess: Date.now() };
+    saveDownloadIndex(); await pruneDownloadCache();
+    console.log('[download-cache]', rec.id, clean(rec.raw?.title), size);
+  })().catch(e => console.error('[download-cache] failed', rec.id, e.message)).finally(() => downloadInflight.delete(rec.id));
+  downloadInflight.set(rec.id, job);
+}
+
+// 播放统计：聚合落盘，不存逐条事件，内存/磁盘占用都很小
+const PLAY_STATS_FILE = path.join(DATA, 'play-stats.json');
+let playStats = { totalPlays: 0, totalSeconds: 0, days: {}, items: {}, users: {} };
+try { playStats = { ...playStats, ...JSON.parse(fs.readFileSync(PLAY_STATS_FILE, 'utf8')) }; } catch { /* first run */ }
+playStats.days ||= {}; playStats.items ||= {}; playStats.users ||= {};
+const savePlayStats = makeSaver(PLAY_STATS_FILE, () => playStats);
+function recordPlay(userId, itemId, seconds = 0, countPlay = true) {
+  itemId = String(itemId || '').split('~')[0]; if (!itemId) return;
+  const sec = Math.max(0, Math.min(24 * 3600, Number(seconds || 0)));
+  const day = new Date().toLocaleDateString('en-CA');
+  const rec = registry[itemId];
+  playStats.totalPlays += countPlay ? 1 : 0; playStats.totalSeconds += sec;
+  const d = playStats.days[day] ||= { plays: 0, seconds: 0 }; d.plays += countPlay ? 1 : 0; d.seconds += sec;
+  const u = playStats.users[userId || ''] ||= { plays: 0, seconds: 0, lastAt: 0 };
+  u.plays += countPlay ? 1 : 0; u.seconds += sec; u.lastAt = Date.now();
+  const it = playStats.items[itemId] ||= { id: itemId, plays: 0, seconds: 0, lastAt: 0 };
+  it.title = clean(rec?.raw?.title || rec?.raw?.name) || it.title || itemId;
+  it.artist = clean((rec?.raw?.peoples || [])[0]?.title || rec?.raw?.singer || '') || it.artist || '';
+  it.moduleId = rec?.moduleId || it.moduleId || '';
+  it.plays += countPlay ? 1 : 0; it.seconds += sec; it.lastAt = Date.now();
+  const dayKeys = Object.keys(playStats.days).sort();
+  while (dayKeys.length > 180) delete playStats.days[dayKeys.shift()];
+  const itemEntries = Object.entries(playStats.items);
+  if (itemEntries.length > 5000) for (const [id] of itemEntries.sort((a, b) => (a[1].lastAt || 0) - (b[1].lastAt || 0)).slice(0, itemEntries.length - 5000)) delete playStats.items[id];
+  savePlayStats();
+}
+function playStatsInfo() {
+  const today = new Date().toLocaleDateString('en-CA');
+  return { totalPlays: playStats.totalPlays || 0, totalSeconds: Math.round(playStats.totalSeconds || 0),
+    today: playStats.days[today] || { plays: 0, seconds: 0 },
+    days: Object.entries(playStats.days).sort().slice(-14).map(([day, v]) => ({ day, ...v })),
+    top: Object.values(playStats.items).sort((a, b) => (b.plays - a.plays) || (b.seconds - a.seconds)).slice(0, 20),
+    recent: Object.values(playStats.items).sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0)).slice(0, 20) };
+}
+
+// 断点续播统一层：Emby / Subsonic 队列 / Audiobookshelf 共用同一份进度，跨设备跨账号取最新
+function latestResume(itemId) {
+  let best = null;
+  for (const perUser of Object.values(userData)) {
+    const d = perUser?.[itemId]; if (!d) continue;
+    const cand = d.resume || (Number(d.position || 0) > 0 ? { seconds: Number(d.position) / TICKS, duration: d.absProgress?.duration || 0,
+      updatedAt: d.absProgress?.lastUpdate || d.lastPlayed || 0, episodeId: d.absProgress?.episodeId || null } : null);
+    if (cand && (!best || (cand.updatedAt || 0) > (best.updatedAt || 0))) best = cand;
+  }
+  return best;
+}
+function saveResume(userId, itemId, seconds, duration = 0, opts = {}) {
+  itemId = String(itemId || '').split('~')[0]; if (!itemId || !userId) return null;
+  const sec = Math.max(0, Number(seconds || 0)), dur = Math.max(0, Number(duration || 0));
+  const finished = opts.finished != null ? !!opts.finished : (dur > 0 && sec / dur >= 0.95);
+  const d = ud(userId, itemId);
+  d.resume = { seconds: finished ? 0 : sec, duration: dur, updatedAt: Date.now(), episodeId: opts.episodeId || d.absProgress?.episodeId || null, source: opts.source || '' };
+  d.position = finished ? 0 : Math.round(sec * TICKS);
+  d.lastPlayed = Date.now(); if (finished) d.played = true;
+  if (registry[itemId]) d.snapshot = snapshotOf(registry[itemId]);
+  const libId = registry[itemId]?.libraryId;
+  if (d.absProgress || libId === 'lib-audiobook' || libId === 'lib-podcast' || opts.abs) {
+    const prev = d.absProgress || {};
+    d.absProgress = { episodeId: d.resume.episodeId, currentTime: d.resume.seconds, duration: dur || prev.duration || 0,
+      progress: (dur || prev.duration) > 0 ? Math.min(1, d.resume.seconds / (dur || prev.duration)) : (finished ? 1 : 0),
+      isFinished: finished, lastUpdate: Date.now(), startedAt: prev.startedAt || Date.now() };
+    absProgressMemo = { at: 0, value: null };
+  }
+  saveUserData(); return d.resume;
+}
+function resumeList(limit = 20) {
+  const ids = new Set();
+  for (const perUser of Object.values(userData)) for (const [id, d] of Object.entries(perUser || {})) if (d.resume?.seconds > 0 || Number(d.position || 0) > 0) ids.add(id);
+  return [...ids].map(id => ({ id, title: clean(registry[id]?.raw?.title || registry[id]?.raw?.name) || id,
+      moduleId: registry[id]?.moduleId || '', ...latestResume(id) }))
+    .filter(x => x.seconds > 0).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, limit);
+}
+
+// 定时备份：配置/账号/收藏进度/歌单/统计/注册表/模块 storage 打成一个 gzip JSON（0600，含凭据勿外传）
+let backupRunning = false;
+function backupCfg() { config.backup = { enabled: true, intervalHours: 24, keep: 7, lastAt: 0, lastError: '', ...(config.backup || {}) }; return config.backup; }
+async function listBackups() {
+  try {
+    const out = [];
+    for (const f of await fs.promises.readdir(BACKUPS_DIR)) {
+      if (!/^rexemby-backup-.*\.json\.gz$/.test(f)) continue;
+      const st = await fs.promises.stat(path.join(BACKUPS_DIR, f));
+      out.push({ name: f, size: st.size, at: st.mtimeMs });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  } catch { return []; }
+}
+async function createBackup(reason = 'manual') {
+  if (backupRunning) throw new Error('备份正在进行');
+  backupRunning = true;
+  try {
+    const storage = {};
+    const storageDir = path.join(DATA, 'storage');
+    try {
+      for (const f of await fs.promises.readdir(storageDir)) {
+        if (!/^[A-Za-z0-9._-]+\.json$/.test(f)) continue;
+        try { storage[f] = await fs.promises.readFile(path.join(storageDir, f), 'utf8'); } catch { /* skip */ }
+      }
+    } catch { /* no storage */ }
+    const payload = { app: 'RexEmby', version: APP_VERSION, createdAt: Date.now(), reason,
+      config, userData, registry, playStats, preloadStats, downloadIndex, storage };
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const name = `rexemby-backup-${stamp}.json.gz`;
+    const dest = path.join(BACKUPS_DIR, name);
+    await fs.promises.writeFile(dest + '.tmp', zlib.gzipSync(Buffer.from(JSON.stringify(payload))), { mode: 0o600 });
+    await fs.promises.rename(dest + '.tmp', dest);
+    const keep = Math.max(1, Math.min(30, Number(backupCfg().keep || 7)));
+    for (const old of (await listBackups()).slice(keep)) { try { await fs.promises.unlink(path.join(BACKUPS_DIR, old.name)); } catch { /* ignore */ } }
+    backupCfg().lastAt = Date.now(); backupCfg().lastError = ''; saveConfig();
+    const st = await fs.promises.stat(dest);
+    console.log('[backup] created', name, st.size, reason);
+    return { name, size: st.size, at: st.mtimeMs };
+  } catch (e) {
+    backupCfg().lastError = String(e.message || e).slice(0, 300); saveConfig(); throw e;
+  } finally { backupRunning = false; }
+}
+async function maybeScheduledBackup() {
+  const c = backupCfg();
+  if (c.enabled === false) return;
+  const dueMs = Math.max(1, Number(c.intervalHours || 24)) * 3600 * 1000;
+  if (Date.now() - Number(c.lastAt || 0) >= dueMs) await createBackup('scheduled').catch(e => console.error('[backup]', e.message));
+}
+async function restoreBackup(payload) {
+  if (!payload || payload.app !== 'RexEmby' || !payload.config || !Array.isArray(payload.config.users)) throw new Error('不是 RexEmby 备份文件');
+  await createBackup('before-restore').catch(() => {});
+  config = { ...config, ...payload.config };
+  userData = payload.userData || {}; registry = payload.registry || {};
+  playStats = { totalPlays: 0, totalSeconds: 0, days: {}, items: {}, users: {}, ...(payload.playStats || {}) };
+  preloadStats = { triggered: 0, hits: 0, last: [], ...(payload.preloadStats || {}) };
+  downloadIndex = payload.downloadIndex || {};
+  if (config.panelPassword) panelPassword = config.panelPassword;
+  const storageDir = path.join(DATA, 'storage'); fs.mkdirSync(storageDir, { recursive: true });
+  for (const [f, text] of Object.entries(payload.storage || {})) {
+    if (/^[A-Za-z0-9._-]+\.json$/.test(f) && typeof text === 'string') await fs.promises.writeFile(path.join(storageDir, f), text, { mode: 0o600 });
+  }
+  saveConfig(); saveUserData(); saveRegistry(); savePlayStats(); savePreloadStats(); saveDownloadIndex();
+  cache.clear();
+}
+
+// 歌单导入导出：JSON 带条目快照可跨机恢复；M3U 带 REXEMBY 注释行保模块/link
+function playlistExportData() {
+  return { app: 'RexEmby', kind: 'playlists', version: APP_VERSION, exportedAt: Date.now(),
+    playlists: (config.playlists || []).map(pl => ({ name: pl.name, owner: pl.owner || '', public: pl.public !== false,
+      created: pl.created || null, songs: (pl.songIds || []).map(id => {
+        const rec = ensureRec(id); const snap = rec ? snapshotOf(rec) : pl.snapshots?.[id];
+        return { id, title: clean(snap?.raw?.title || snap?.raw?.name), artist: clean((snap?.raw?.peoples || [])[0]?.title || snap?.raw?.singer || ''), snapshot: snap };
+      }).filter(x => x.snapshot) })) };
+}
+function playlistExportM3u() {
+  const lines = ['#EXTM3U'];
+  for (const pl of playlistExportData().playlists) {
+    lines.push('#PLAYLIST:' + pl.name);
+    for (const song of pl.songs) {
+      const dur = parseDurationSec(song.snapshot.raw || {}) || -1;
+      lines.push(`#EXTINF:${dur},${song.artist ? song.artist + ' - ' : ''}${song.title || '未命名'}`);
+      lines.push('#REXEMBY:' + Buffer.from(JSON.stringify(song.snapshot)).toString('base64url'));
+      lines.push('rexemby://' + song.id);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+function importPlaylistsData(data, ownerName) {
+  const list = Array.isArray(data?.playlists) ? data.playlists : (Array.isArray(data) ? data : []);
+  if (!list.length) throw new Error('文件里没有歌单');
+  config.playlists ||= [];
+  let playlists = 0, songs = 0;
+  for (const src of list.slice(0, 100)) {
+    const name = clean(src.name || '') || '导入歌单';
+    let pl = config.playlists.find(x => x.name === name && x.owner === ownerName);
+    if (!pl) { pl = { id: 'rx-pl-' + sha(ownerName + '|' + name + '|' + Date.now() + '|' + playlists), name, owner: ownerName, public: src.public !== false, songIds: [], snapshots: {}, created: Date.now(), changed: Date.now() }; config.playlists.push(pl); }
+    pl.songIds ||= []; pl.snapshots ||= {};
+    for (const song of (src.songs || []).slice(0, 5000)) {
+      const snap = song.snapshot || song;
+      if (!snap?.moduleId || !(snap.link || snap.raw?.link)) continue;
+      const link = String(snap.link || snap.raw.link);
+      const id = 'rx-' + sha(snap.moduleId + '|' + link);
+      const normalized = { ...snap, link, raw: snap.raw || { title: song.title || '未命名', link } };
+      registry[id] = { id, ...normalized }; pl.snapshots[id] = normalized;
+      if (!pl.songIds.includes(id)) { pl.songIds.push(id); songs++; }
+    }
+    pl.changed = Date.now(); playlists++;
+  }
+  saveRegistry(); saveConfig();
+  return { playlists, songs };
+}
+function parsePlaylistImport(text, fallbackName) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) throw new Error('导入内容为空');
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return JSON.parse(trimmed);
+  // M3U：认 #PLAYLIST 分组与 #REXEMBY 快照注释；普通 M3U 无模块信息无法播放，直接说明
+  const playlists = []; let cur = null, pendingTitle = '';
+  for (const line of trimmed.split(/\r?\n/)) {
+    if (line.startsWith('#PLAYLIST:')) { cur = { name: line.slice(10).trim() || fallbackName || '导入歌单', songs: [] }; playlists.push(cur); }
+    else if (line.startsWith('#EXTINF:')) pendingTitle = line.slice(line.indexOf(',') + 1).trim();
+    else if (line.startsWith('#REXEMBY:')) {
+      if (!cur) { cur = { name: fallbackName || '导入歌单', songs: [] }; playlists.push(cur); }
+      try { cur.songs.push({ title: pendingTitle, snapshot: JSON.parse(Buffer.from(line.slice(9).trim(), 'base64url').toString('utf8')) }); } catch { /* skip bad line */ }
+    }
+  }
+  if (!playlists.some(p => p.songs.length)) throw new Error('M3U 里没有 RexEmby 条目信息，请导入本面板导出的 M3U/JSON');
+  return { playlists };
+}
+
+
 // ---------- 映射 ----------
 const TICKS = 10000000;
 const clean = v => String(v ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -469,9 +764,9 @@ function toEmbyItem(rec, userId, serverUrl, token) {
     Album: clean(raw.albumName) || undefined,
     IndexNumber: Number(raw.episode || raw.episodeNumber || raw.index) || undefined,
     LocationType: 'FileSystem',
-    CanDelete: false, CanDownload: false,
+    CanDelete: false, CanDownload: !!song,
     UserData: {
-      PlaybackPositionTicks: Number(d.position || 0),
+      PlaybackPositionTicks: Math.round(Number(latestResume(rec.id)?.seconds || 0) * TICKS),
       PlayCount: Number(d.playCount || 0),
       IsFavorite: !!favoriteAtOf(rec.id),
       Played: !!d.played,
@@ -1041,11 +1336,14 @@ function scheduleNextPreload(rec) {
 const MIME = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/opus', wav: 'audio/wav', ape: 'audio/ape', mgg: 'audio/ogg', mp4: 'audio/mp4' };
 // 统一流代理：上游响应头一到就转发，Range 透传，content-type 按实际容器修正，客户端断开即停上游
 async function streamResource(req, res, rec) {
+  const downloaded = downloadCfg().enabled !== false ? cachedDownload(rec) : null;
+  if (downloaded) return serveDownloaded(req, res, rec, downloaded);
   scheduleNextPreload(rec);
   const t0 = Date.now();
   let resolved;
   try { resolved = await resolveResource(rec); }
   catch (e) { return sendJson(res, 502, { error: 'resolve failed: ' + e.message }); }
+  queueDownload(rec, resolved);
   let playUrl = String(resolved.url || '');
   if (playUrl.startsWith('//')) playUrl = 'https:' + playUrl;
   if (/^(async:)?data:[^,]*mpegurl/i.test(playUrl)) {
@@ -1089,12 +1387,15 @@ async function streamResource(req, res, rec) {
 }
 
 function resumeItems(userId, serverUrl, token, parentId) {
+  const ids = new Set();
+  for (const perUser of Object.values(userData)) for (const id of Object.keys(perUser || {})) ids.add(id);
   const out = [];
-  for (const [itemId, d] of Object.entries(userData[userId] || {})) {
+  for (const itemId of ids) {
     const rec = registry[itemId];
     if (!rec || rec.entryId) continue;
     if (parentId && rec.libraryId !== parentId) continue;
-    if (Number(d.position || 0) > 0) out.push({ rec, at: d.lastPlayed || 0 });
+    const r = latestResume(itemId);
+    if (r?.seconds > 0) out.push({ rec, at: r.updatedAt || 0 });
   }
   return out.sort((a, b) => b.at - a.at).map(x => toEmbyItem(x.rec, userId, serverUrl, token));
 }
@@ -1426,6 +1727,7 @@ const server = http.createServer(async (req, res) => {
     if ((m = pathname.match(/^\/Users\/[^/]+\/PlayedItems\/([^/]+)$/))) {
       const d = ud(user.id, m[1]);
       d.played = req.method === 'POST';
+      if (d.played) { saveResume(user.id, m[1], 0, parseDurationSec(registry[m[1]]?.raw || {}), { finished: true, source: 'emby' }); recordPlay(user.id, m[1], 0, true); }
       saveUserData();
       return sendJson(res, 200, {});
     }
@@ -1434,8 +1736,13 @@ const server = http.createServer(async (req, res) => {
       const itemId = body.ItemId || url.searchParams.get('ItemId');
       if (itemId) {
         const d = ud(user.id, itemId);
-        if (body.PositionTicks != null) d.position = Number(body.PositionTicks);
-        if (pathname.endsWith('/Stopped')) { d.playCount = (d.playCount || 0) + 1; d.lastPlayed = Date.now(); }
+        const dur = Number(body.RunTimeTicks || 0) / TICKS || parseDurationSec(registry[itemId]?.raw || {});
+        const sec = body.PositionTicks != null ? Number(body.PositionTicks) / TICKS : null;
+        if (sec != null) saveResume(user.id, itemId, sec, dur, { source: 'emby' });
+        if (pathname.endsWith('/Stopped')) {
+          d.playCount = (d.playCount || 0) + 1; d.lastPlayed = Date.now();
+          recordPlay(user.id, itemId, sec || dur || 0, true);
+        }
         saveUserData();
       }
       res.writeHead(204); return res.end();
@@ -1878,7 +2185,18 @@ async function subsonicApi(req, res, url, pathname) {
         const type = q.get('type') || 'newest';
         const size = Math.min(Number(q.get('size') || 20), 100);
         let albums;
-        if (type === 'starred') {
+        if (type === 'frequent' || type === 'recent') {
+          const ranked = Object.values(playStats.items).sort((a, b) => type === 'frequent' ? (b.plays - a.plays) : ((b.lastAt || 0) - (a.lastAt || 0)));
+          const seenA = new Set(); albums = [];
+          for (const it of ranked) {
+            const rec = registry[it.id]; if (!rec) continue;
+            const albumRec = (rec.kind === 'track' || isSong(rec.raw || {})) ? registry[rec.parentId] : rec;
+            if (!albumRec || albumRec.entryId || String(albumRec.id).startsWith('lib-') || seenA.has(albumRec.id)) continue;
+            seenA.add(albumRec.id); albums.push(subAlbum(albumRec, user.id));
+            if (albums.length >= size) break;
+          }
+          if (!albums.length) albums = await subAlbums(user.id, size);
+        } else if (type === 'starred') {
           albums = starredAlbums(user.id);
         } else if (type === 'byGenre' && q.get('genre')) {
           const lib = baseLibraries()[0];
@@ -2168,6 +2486,7 @@ async function subsonicApi(req, res, url, pathname) {
         if (id && q.get('submission') !== 'false') {
           const d = ud(user.id, id);
           d.playCount = (d.playCount || 0) + 1; d.lastPlayed = Date.now();
+          recordPlay(user.id, id, parseDurationSec(registry[id]?.raw || {}), true);
           saveUserData();
         }
         return subJson(res, {});
@@ -2231,13 +2550,23 @@ async function subsonicApi(req, res, url, pathname) {
         return subJson(res, { lyrics: { artist: ly.artist, title: ly.title, value: ly.lines.map(l => l.text).join('\n') } });
       }
       case 'getPlayQueue': {
-        const pq = (config.playQueues || {})[user.id] || {};
+        // 跨设备/跨账号取最近保存的队列，换设备接着播
+        const queues = Object.values(config.playQueues || {}).filter(x => x?.ids?.length)
+          .sort((a, b) => (b.changedAt || Date.parse(b.changed || 0) || 0) - (a.changedAt || Date.parse(a.changed || 0) || 0));
+        const pq = (config.playQueues || {})[user.id]?.ids?.length && queues[0] === (config.playQueues || {})[user.id]
+          ? (config.playQueues || {})[user.id] : (queues[0] || {});
         const entry = (pq.ids || []).map(id => registry[String(id).split('~')[0]]).filter(Boolean).map(r => subSong(r, user.id));
-        return subJson(res, { playQueue: { entry, current: pq.current || entry[0]?.id, position: Number(pq.position || 0), username: user.name, changed: pq.changed || new Date().toISOString(), changedBy: 'Rex' } });
+        const current = pq.current || entry[0]?.id;
+        const resumeSec = current ? latestResume(String(current).split('~')[0])?.seconds : null;
+        return subJson(res, { playQueue: { entry, current, position: resumeSec != null ? Math.round(resumeSec * 1000) : Number(pq.position || 0), username: user.name, changed: pq.changed || new Date().toISOString(), changedBy: 'Rex' } });
       }
       case 'savePlayQueue': {
         config.playQueues ||= {};
-        config.playQueues[user.id] = { ids: q.getAll('id'), current: q.get('current') || '', position: Number(q.get('position') || 0), changed: new Date().toISOString() };
+        config.playQueues[user.id] = { ids: q.getAll('id'), current: q.get('current') || '', position: Number(q.get('position') || 0), changed: new Date().toISOString(), changedAt: Date.now() };
+        if (config.playQueues[user.id].current) {
+          const curId = String(config.playQueues[user.id].current).split('~')[0];
+          saveResume(user.id, curId, Number(q.get('position') || 0) / 1000, parseDurationSec(registry[curId]?.raw || {}), { source: 'subsonic' });
+        }
         saveConfig();
         console.log('[playqueue] save', user.name, config.playQueues[user.id].ids.length, 'current=' + config.playQueues[user.id].current);
         return subJson(res, {});
@@ -2594,16 +2923,10 @@ function absSaveProgress(userId, itemId, episodeId, body) {
   const prev = d.absProgress || {};
   const currentTime = Number(body.currentTime ?? prev.currentTime ?? 0);
   const duration = Number(body.duration ?? prev.duration ?? 0);
-  d.absProgress = {
+  saveResume(userId, itemId, currentTime, duration, { abs: true, source: 'audiobookshelf',
     episodeId: episodeId || body.episodeId || prev.episodeId || null,
-    currentTime, duration,
-    progress: duration > 0 ? Math.min(1, currentTime / duration) : Number(body.progress ?? prev.progress ?? 0),
-    isFinished: body.isFinished != null ? !!body.isFinished : !!prev.isFinished,
-    lastUpdate: Date.now(), startedAt: prev.startedAt || Date.now(),
-  };
-  if (registry[itemId]) d.snapshot = snapshotOf(registry[itemId]); // registry 丢失时继续收听可重建
-  d.position = Math.round(currentTime * TICKS);
-  d.lastPlayed = Date.now();
+    finished: body.isFinished != null ? !!body.isFinished : undefined });
+  if (body.progress != null && !(duration > 0)) d.absProgress.progress = Number(body.progress || 0);
   absProgressMemo = { at: 0, value: null };
   saveUserData();
   return d.absProgress;
@@ -2629,7 +2952,12 @@ async function absApi(req, res, url, pathname) {
 
   if (pathname === '/api/authorize' && req.method === 'POST') return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: ABS_LIBS[0].id, serverSettings: absServerSettings, ereaderDevices: [] });
   if (pathname === '/api/me') return sendJson(res, 200, absUser(user));
-  if (pathname === '/api/me/listening-stats') return sendJson(res, 200, { totalTime: 0, items: {}, days: {}, dayOfWeek: {}, today: 0 });
+  if (pathname === '/api/me/listening-stats') {
+    const info = playStatsInfo();
+    const days = {}; for (const d of info.days) days[d.day] = Math.round(d.seconds || 0);
+    const items = {}; for (const it of info.top) items[it.id] = Math.round(it.seconds || 0);
+    return sendJson(res, 200, { totalTime: info.totalSeconds, items, days, dayOfWeek: {}, today: Math.round(info.today.seconds || 0) });
+  }
   if (pathname === '/api/me/listening-sessions') return sendJson(res, 200, { total: 0, numPages: 0, page: 0, itemsPerPage: 10, sessions: [] });
   if (pathname === '/api/libraries') return sendJson(res, 200, { libraries: absLibs().map(absLibrary) });
   if (pathname === '/api/collections') return sendJson(res, 200, { collections: [] });
@@ -2826,7 +3154,10 @@ async function absApi(req, res, url, pathname) {
     const body = await readBody(req).catch(() => ({}));
     if (session) {
       session.currentTime = Number(body.currentTime ?? session.currentTime);
-      session.timeListening = Number(body.timeListened ?? session.timeListening ?? 0);
+      const listened = Number(body.timeListened ?? session.timeListening ?? 0);
+      const delta = Math.max(0, listened - Number(session.timeListening || 0));
+      if (delta > 0) recordPlay(user.id, session.libraryItemId, delta, m[2] === 'close');
+      session.timeListening = listened;
       session.updatedAt = Date.now();
       absSaveProgress(user.id, session.libraryItemId, session.episodeId, { currentTime: session.currentTime, duration: session.duration });
       if (m[2] === 'close') absSessions.delete(m[1]);
@@ -3399,6 +3730,11 @@ async function panelApi(req, res, url, pathname) {
       combos: config.comboLibraries || [],
       cache: cacheInfo(),
       preload: { enabled: config.preloadNext !== false, triggered: preloadStats.triggered, hits: preloadStats.hits, last: preloadStats.last },
+      downloads: downloadInfo(),
+      backup: { ...backupCfg(), files: await listBackups() },
+      playStats: playStatsInfo(),
+      resume: resumeList(20),
+      playlists: (config.playlists || []).map(pl => ({ id: pl.id, name: pl.name, owner: pl.owner || '', count: (pl.songIds || []).length, changed: pl.changed || pl.created || 0 })),
       moduleUpdate: config.moduleUpdate || { lastCheck: null, results: [] },
       bundle: bundleStatus(),
       logs: reqLog.slice(-100).reverse(),
@@ -3563,6 +3899,81 @@ async function panelApi(req, res, url, pathname) {
     } catch (e) {
       return sendJson(res, 400, { error: e.message });
     }
+  }
+
+  if (pathname === '/api/panel/downloads' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (body.clear) {
+      for (const x of Object.values(downloadIndex)) { try { await fs.promises.unlink(path.join(DOWNLOADS_DIR, path.basename(x.file || ''))); } catch { /* ignore */ } }
+      downloadIndex = {}; saveDownloadIndex();
+    } else {
+      if (typeof body.enabled === 'boolean') downloadCfg().enabled = body.enabled;
+      if (body.maxMB != null) downloadCfg().maxMB = Math.max(64, Math.min(102400, Number(body.maxMB) || 2048));
+      saveConfig(); await pruneDownloadCache();
+    }
+    return sendJson(res, 200, { ok: true, downloads: downloadInfo() });
+  }
+  if (pathname === '/api/panel/backup' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      if (body.create) return sendJson(res, 200, { ok: true, file: await createBackup('manual'), backup: { ...backupCfg(), files: await listBackups() } });
+      if (body.delete) {
+        const name = path.basename(String(body.delete));
+        if (!/^rexemby-backup-.*\.json\.gz$/.test(name)) return sendJson(res, 400, { error: '文件名不合法' });
+        await fs.promises.unlink(path.join(BACKUPS_DIR, name));
+      } else {
+        if (typeof body.enabled === 'boolean') backupCfg().enabled = body.enabled;
+        if (body.intervalHours != null) backupCfg().intervalHours = Math.max(1, Math.min(720, Number(body.intervalHours) || 24));
+        if (body.keep != null) backupCfg().keep = Math.max(1, Math.min(30, Number(body.keep) || 7));
+        saveConfig();
+      }
+      return sendJson(res, 200, { ok: true, backup: { ...backupCfg(), files: await listBackups() } });
+    } catch (e) { return sendJson(res, 200, { ok: false, error: e.message }); }
+  }
+  if (pathname === '/api/panel/backup/download' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = path.basename(String(body.name || ''));
+    if (!/^rexemby-backup-.*\.json\.gz$/.test(name)) return sendJson(res, 400, { error: '文件名不合法' });
+    try {
+      const buf = await fs.promises.readFile(path.join(BACKUPS_DIR, name));
+      res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': buf.length, 'content-disposition': 'attachment; filename="' + name + '"' });
+      return res.end(buf);
+    } catch { return sendJson(res, 404, { error: '备份不存在' }); }
+  }
+  if (pathname === '/api/panel/backup/restore' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      let payload;
+      if (body.name) {
+        const name = path.basename(String(body.name));
+        if (!/^rexemby-backup-.*\.json\.gz$/.test(name)) return sendJson(res, 400, { error: '文件名不合法' });
+        payload = JSON.parse(zlib.gunzipSync(await fs.promises.readFile(path.join(BACKUPS_DIR, name))).toString('utf8'));
+      } else if (body.dataBase64) {
+        const buf = Buffer.from(String(body.dataBase64), 'base64');
+        if (buf.length > 100 * 1024 * 1024) return sendJson(res, 400, { error: '备份文件过大' });
+        payload = JSON.parse(zlib.gunzipSync(buf).toString('utf8'));
+      } else return sendJson(res, 400, { error: '没有备份文件' });
+      await restoreBackup(payload);
+      sendJson(res, 200, { ok: true, restarting: !!body.restart });
+      if (body.restart) setTimeout(() => process.exit(0), 600);
+      return;
+    } catch (e) { return sendJson(res, 200, { ok: false, error: e.message }); }
+  }
+  if (pathname === '/api/panel/playlists/export' && req.method === 'POST') {
+    const body = await readBody(req);
+    const format = body.format === 'm3u' ? 'm3u' : 'json';
+    const text = format === 'm3u' ? playlistExportM3u() : JSON.stringify(playlistExportData(), null, 2);
+    res.writeHead(200, { 'content-type': format === 'm3u' ? 'audio/x-mpegurl; charset=utf-8' : 'application/json; charset=utf-8',
+      'content-disposition': 'attachment; filename="rexemby-playlists.' + format + '"' });
+    return res.end(text);
+  }
+  if (pathname === '/api/panel/playlists/import' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const data = parsePlaylistImport(String(body.text || ''), clean(body.name || ''));
+      const owner = config.users[0]?.name || 'admin';
+      return sendJson(res, 200, { ok: true, ...importPlaylistsData(data, owner) });
+    } catch (e) { return sendJson(res, 200, { ok: false, error: e.message }); }
   }
   if (pathname === '/api/panel/combo' && req.method === 'POST') {
     const body = await readBody(req);
@@ -4073,6 +4484,33 @@ async function render(){
       +'<span>已触发 '+(pl.triggered||0)+' 次 · 命中 '+(pl.hits||0)+' 次</span></div>'
       +((pl.last||[]).length?'<div style="margin-top:14px">'+pl.last.map(r=>'<div class="kv"><span>'+esc(r.from)+' → '+esc(r.next)+'</span><b>'+(r.ok===null?'预加载中':r.ok?'已就绪':'失败')+'</b></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有预加载记录，播放一首后这里会显示。</p>')
       +'</div>';
+
+    const dl=S.downloads||{};
+    h+='<div class="card"><h3><span class="bar"></span>下载缓存</h3><p class="hint">播放过的歌曲/章节后台下载到服务器本地，再播直接走本地文件，出声快、不重复拉上游。HLS 不缓存，超上限按最久未播自动清理。</p>'
+      +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="dlsw"'+(dl.enabled?' checked':'')+' onchange="saveDownloads()"><i></i></label>'
+      +'<span>'+(dl.count||0)+' 个文件 · '+fmtB(dl.bytes||0)+(dl.downloading?' · 下载中 '+dl.downloading:'')+'</span></div>'
+      +'<label class="fl">缓存上限（MB）</label><input id="dlmax" type="number" min="64" step="64" value="'+esc(dl.maxMB||2048)+'">'
+      +'<button class="act" onclick="saveDownloads()">保存</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-left:10px" onclick="clearDownloads()">清空下载缓存</button>'
+      +((dl.recent||[]).length?'<div style="margin-top:14px">'+dl.recent.map(x=>'<div class="kv"><span>'+esc(x.title||x.id)+'</span><b>'+fmtB(x.size||0)+'</b></div>').join('')+'</div>':'')
+      +'</div>';
+    const bk=S.backup||{};
+    h+='<div class="card"><h3><span class="bar"></span>定时备份</h3><p class="hint">自动备份配置、账号、收藏、进度、歌单、统计与模块登录状态。备份含凭据，只存服务器本地，别外传。</p>'
+      +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="bksw"'+(bk.enabled!==false?' checked':'')+' onchange="saveBackup()"><i></i></label>'
+      +'<span>上次备份 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></div>'
+      +(bk.lastError?'<p style="color:var(--bad);font-size:13px">上次备份失败：'+esc(bk.lastError)+'</p>':'')
+      +'<label class="fl">间隔（小时）</label><input id="bkhours" type="number" min="1" max="720" value="'+esc(bk.intervalHours||24)+'">'
+      +'<label class="fl">保留份数</label><input id="bkkeep" type="number" min="1" max="30" value="'+esc(bk.keep||7)+'">'
+      +'<button class="act" onclick="saveBackup()">保存</button><button class="ghost" onclick="createBackupNow()">立即备份</button>'
+      +'<label class="fl">从备份文件恢复（恢复后服务重启）</label><input id="bkrestorefile" type="file" accept=".gz,application/gzip">'
+      +'<button class="ghost" onclick="restoreBackupFile()">上传恢复</button>'
+      +((bk.files||[]).length?'<div style="margin-top:14px">'+bk.files.map(f=>'<div class="kv"><span>'+esc(f.name)+'<br><small style="color:var(--mut)">'+new Date(f.at).toLocaleString()+' · '+fmtB(f.size||0)+'</small></span><span><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupDownload(this.dataset.name)">下载</button> <button class="ghost" data-name="'+esc(f.name)+'" onclick="backupRestore(this.dataset.name)">恢复</button> <button class="danger" data-name="'+esc(f.name)+'" onclick="backupDelete(this.dataset.name)">删除</button></span></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有备份。</p>')
+      +'</div>';
+    h+='<div class="card"><h3><span class="bar"></span>歌单导入 / 导出</h3><p class="hint">导出 JSON 或 M3U 都带条目信息，换一台 RexEmby 导入即可恢复歌单。导入同名歌单会合并去重。</p>'
+      +(((S.playlists||[]).length)?S.playlists.map(pl=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(pl.name)+'</b> · '+esc(pl.owner)+'</span><b>'+pl.count+' 首</b></div>').join(''):'<p class="hint">还没有用户歌单，在 Rex 里建「我喜欢」或播放列表后这里会显示。</p>')
+      +'<button class="act" data-format="json" onclick="exportPlaylists(this.dataset.format)">导出 JSON</button><button class="ghost" data-format="m3u" onclick="exportPlaylists(this.dataset.format)">导出 M3U</button>'
+      +'<label class="fl">导入歌单文件（JSON / M3U）</label><input id="plfile" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">'
+      +'<label class="fl">或粘贴导出内容</label><textarea id="pltext" rows="5" placeholder="粘贴 JSON 或 M3U…"></textarea>'
+      +'<button class="act" onclick="importPlaylists()">导入歌单</button></div>';
     const mu=S.moduleUpdate||{};
     h+='<div class="card"><h3><span class="bar"></span>模块更新（hub）</h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
       +'<div class="kv"><span>已加载模块</span><b>'+S.modules.map(m=>esc(m.title)+' '+esc(m.version)).join('、')+'</b></div>'
@@ -4122,6 +4560,22 @@ async function render(){
       +stat(ICONS.update,GRADS[4],avg+' ms','成功平均耗时')
       +stat(ICONS.overview,GRADS[1],rl.length?(Math.round(ok.length/rl.length*100)+'%'):'—','取址成功率')
       +stat(ICONS.logs,GRADS[3],rl.length-ok.length,'失败次数')+'</div>';
+
+    const ps=S.playStats||{},fmtSec=v=>{v=Math.round(v||0);return v>=3600?(v/3600).toFixed(1)+' 小时':v>=60?Math.round(v/60)+' 分钟':v+' 秒'};
+    h+='<div class="stats">'
+      +stat(ICONS.diag,GRADS[0],ps.totalPlays||0,'总播放次数')
+      +stat(ICONS.update,GRADS[4],fmtSec(ps.totalSeconds),'总收听时长')
+      +stat(ICONS.overview,GRADS[1],(ps.today&&ps.today.plays)||0,'今日播放')
+      +stat(ICONS.logs,GRADS[3],fmtSec(ps.today&&ps.today.seconds),'今日时长')+'</div>';
+    h+='<div class="card"><h3><span class="bar"></span>播放统计</h3><p class="hint">Emby / Subsonic / Audiobookshelf 的播放上报统一统计。</p>'
+      +(((ps.top||[]).length)?'<table><thead><tr><th>最常听</th><th>次数</th><th>时长</th><th>最近</th></tr></thead><tbody>'
+        +ps.top.map(x=>'<tr><td>'+esc(x.title||x.id)+(x.artist?'<br><small style="color:var(--mut)">'+esc(x.artist)+'</small>':'')+'</td><td>'+x.plays+'</td><td style="white-space:nowrap">'+fmtSec(x.seconds)+'</td><td style="white-space:nowrap;color:var(--mut)">'+(x.lastAt?new Date(x.lastAt).toLocaleString():'')+'</td></tr>').join('')
+        +'</tbody></table>':'<div class="empty">暂无播放统计，播放一首后这里会显示</div>')
+      +(((ps.days||[]).length)?'<div style="margin-top:14px">'+ps.days.map(d=>'<div class="kv"><span>'+esc(d.day)+'</span><b>'+d.plays+' 次 · '+fmtSec(d.seconds)+'</b></div>').join('')+'</div>':'')
+      +'</div>';
+    h+='<div class="card"><h3><span class="bar"></span>断点续播</h3><p class="hint">进度存在服务端，Emby、Navidrome、Audiobookshelf 换设备接着听，取最新一次。</p>'
+      +(((S.resume||[]).length)?S.resume.map(x=>'<div class="kv"><span>'+esc(x.title)+'</span><b>'+fmtSec(x.seconds)+(x.duration?' / '+fmtSec(x.duration):'')+'</b></div>').join(''):'<div class="empty">暂无续播进度</div>')
+      +'</div>';
     h+='<div class="card"><h3><span class="bar"></span>取址记录</h3><p class="hint">取址结果缓存 15 分钟，打开专辑会预热前几首，命中缓存时出声最快。</p>'
       +(rl.length?'<table><thead><tr><th>时间</th><th>曲目</th><th>模块</th><th>容器</th><th>耗时</th><th>结果</th></tr></thead><tbody>'
       +rl.map(x=>'<tr><td style="color:var(--mut);white-space:nowrap">'+new Date(x.at).toLocaleTimeString()+'</td><td>'+esc(x.title)+'</td><td class="mono">'+esc(x.moduleId)+'</td><td>'+esc(x.container)+'</td><td style="white-space:nowrap">'+x.ms+' ms</td><td><span class="badge '+(x.ok?'green':'red')+'">'+(x.ok?'成功':'失败')+'</span></td></tr>').join('')
@@ -4192,6 +4646,35 @@ async function checkModuleUpdate(){const r=await api('/api/panel/modules/check-u
 async function importModule(){const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value});alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+' v'+r.version);render()}
 async function delModule(id){if(!confirm('删除这个导入模块？'))return;const r=await api('/api/panel/module/delete','POST',{id});alert(r.error?'删除失败：'+r.error:'已删除');render()}
 async function delUser(id,name){if(!confirm('删除账号 '+name+'？'))return;const r=await api('/api/panel/user/delete','POST',{id,name});alert(r.error?'删除失败：'+r.error:'已删除');render()}
+
+async function apiDownload(path,body,filename){
+  const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-panel-token':lsGet()},body:JSON.stringify(body||{})});
+  if(!r.ok)throw new Error('下载失败 HTTP '+r.status);
+  const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
+async function saveDownloads(){const r=await api('/api/panel/downloads','POST',{enabled:document.getElementById('dlsw').checked,maxMB:Number(document.getElementById('dlmax').value||2048)});alert(r.error?'保存失败：'+r.error:'已保存');render()}
+async function clearDownloads(){if(!confirm('清空全部下载缓存？'))return;await api('/api/panel/downloads','POST',{clear:true});render()}
+async function saveBackup(){const r=await api('/api/panel/backup','POST',{enabled:document.getElementById('bksw').checked,intervalHours:Number(document.getElementById('bkhours').value||24),keep:Number(document.getElementById('bkkeep').value||7)});alert(r.error?'保存失败：'+r.error:'已保存');render()}
+async function createBackupNow(){const r=await api('/api/panel/backup','POST',{create:true},120000);alert(r.error?'备份失败：'+r.error:'备份完成');render()}
+async function backupDownload(name){try{await apiDownload('/api/panel/backup/download',{name},name)}catch(e){alert(e.message)}}
+async function backupDelete(name){if(!confirm('删除这份备份？'))return;await api('/api/panel/backup','POST',{delete:name});render()}
+async function backupRestore(name){if(!confirm('用这份备份恢复？当前数据会先自动备份，恢复后服务重启。'))return;const r=await api('/api/panel/backup/restore','POST',{name,restart:true},120000);alert(r.error?'恢复失败：'+r.error:'恢复完成，服务重启中，稍等刷新')}
+async function restoreBackupFile(){
+  const f=document.getElementById('bkrestorefile').files[0];if(!f)return alert('先选备份文件');
+  if(!confirm('用这个文件恢复？当前数据会先自动备份，恢复后服务重启。'))return;
+  const buf=new Uint8Array(await f.arrayBuffer());let bin='';for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode.apply(null,buf.subarray(i,i+32768));
+  const r=await api('/api/panel/backup/restore','POST',{dataBase64:btoa(bin),restart:true},120000);
+  alert(r.error?'恢复失败：'+r.error:'恢复完成，服务重启中，稍等刷新');
+}
+async function exportPlaylists(format){try{await apiDownload('/api/panel/playlists/export',{format},'rexemby-playlists.'+format)}catch(e){alert(e.message)}}
+async function importPlaylists(){
+  let text=document.getElementById('pltext').value.trim();
+  const f=document.getElementById('plfile').files[0];
+  if(f)text=await f.text();
+  if(!text)return alert('先选文件或粘贴内容');
+  const r=await api('/api/panel/playlists/import','POST',{text},60000);
+  alert(r.error?'导入失败：'+r.error:'导入完成：'+r.playlists+' 个歌单，新增 '+r.songs+' 首');render();
+}
 async function checkUpdate(){UPD=null;UPDERR='';try{const r=await api('/api/panel/check-update','POST',{});if(r.error)UPDERR='检查失败：'+r.error;else UPD=r}catch(e){UPDERR='检查失败：连不上更新源'}render()}
 async function doUpdateUrl(url){if(!url)return alert('没有更新包地址');if(!confirm('确定更新？服务会重启十几秒'))return;try{const r=await api('/api/panel/update','POST',{url});if(r.error)return alert('更新失败：'+r.error);alert('已更新 '+r.updated.join('、')+'，服务重启中，十几秒后刷新页面')}catch(e){alert('更新请求失败，服务可能已在重启，稍等刷新')}}
 render();
@@ -4208,6 +4691,8 @@ server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST
   setInterval(() => refreshUpdateCheck().catch(() => {}), 3600 * 1000).unref?.();
   setTimeout(() => pruneRegistry(), 30000).unref?.();
   setInterval(() => { pruneCache(); pruneRegistry(); }, 3600 * 1000).unref?.();
+  setTimeout(() => maybeScheduledBackup().catch(() => {}), 30000).unref?.();
+  setInterval(() => maybeScheduledBackup().catch(() => {}), 3600 * 1000).unref?.();
 });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   console.log('[rexemby] ' + sig + ', shutting down');
