@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.9';
+const APP_VERSION = '0.7.0';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1920,10 +1920,26 @@ function absAuth(req, url) {
   if (sign(userId) !== token) return null;
   return config.users.find(u => u.id === userId) || null;
 }
+// 进度跨账号合并读取（同收藏）：夏恩可能用 admin 播、用「夏恩」账号看首页，
+// 按账号隔离会让继续收听为空。写入仍记当前账号。
+function absProgressEntries() {
+  const byId = new Map();
+  for (const perUser of Object.values(userData)) {
+    for (const [itemId, d] of Object.entries(perUser || {})) {
+      if (!d.absProgress) continue;
+      const prev = byId.get(itemId);
+      if (!prev || (d.absProgress.lastUpdate || 0) > (prev.prog.lastUpdate || 0)) byId.set(itemId, { prog: d.absProgress, snapshot: d.snapshot || prev?.snapshot });
+    }
+  }
+  return [...byId.entries()];
+}
+function absProgressOf(userId, itemId) {
+  return userData[userId]?.[itemId]?.absProgress || absProgressEntries().find(([id]) => id === itemId)?.[1].prog || null;
+}
 function absUser(user) {
   const mediaProgress = [];
-  for (const [itemId, d] of Object.entries(userData[user.id] || {})) {
-    if (d.absProgress) mediaProgress.push({ id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: d.absProgress.episodeId || null, duration: d.absProgress.duration || 0, progress: d.absProgress.progress || 0, currentTime: d.absProgress.currentTime || 0, isFinished: !!d.absProgress.isFinished, hideFromContinueListening: false, lastUpdate: d.absProgress.lastUpdate || Date.now(), startedAt: d.absProgress.startedAt || Date.now(), finishedAt: d.absProgress.isFinished ? (d.absProgress.lastUpdate || Date.now()) : null });
+  for (const [itemId, { prog }] of absProgressEntries()) {
+    mediaProgress.push({ id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: prog.episodeId || null, duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: prog.isFinished ? (prog.lastUpdate || Date.now()) : null });
   }
   return {
     id: user.id, username: user.name, email: null, type: user.name === 'admin' ? 'root' : 'user',
@@ -1955,20 +1971,31 @@ async function absCollect(absLib, maxEntries = 6) {
     const all = libraryRootItems(lib, '');
     const perModule = {};
     const entries = lib.comboEntries ? all : all.filter(e => { const mid = registry[e.Id]?.moduleId; perModule[mid] = (perModule[mid] || 0) + 1; return perModule[mid] <= 2; });
-    const out = [], seen = new Set();
-    for (const e of entries) {
+    // 各入口并行拉取（原串行 12 个入口冷启动要十几秒，personalized 超时整行报错）
+    const perEntry = await Promise.all(entries.map(async e => {
       const entryRec = registry[e.Id];
-      const mod = enabledModule(entryRec.moduleId);
-      if (!mod) continue;
+      const mod = entryRec && enabledModule(entryRec.moduleId);
+      if (!mod) return [];
       try {
         const list = await cached(`entry:${entryRec.moduleId}:${entryRec.entryId}:1`, 5 * 60 * 1000, () => mod.callEntry(entryRec.entryId, { page: 1 }));
+        const recs = [];
         for (const raw of Array.isArray(list) ? list : []) {
           if (!raw || !(raw.link || raw.id)) continue;
-          const id = registerItem(entryRec.moduleId, lib.id, raw, entryRec.id);
-          if (seen.has(id)) continue;
-          seen.add(id); out.push(registry[id]);
+          recs.push(registry[registerItem(entryRec.moduleId, lib.id, raw, entryRec.id)]);
         }
-      } catch (err) { console.error('[abs] collect', entryRec.entryId, err.message); }
+        return recs;
+      } catch (err) { console.error('[abs] collect', entryRec.entryId, err.message); return []; }
+    }));
+    // 按入口轮转交错：原按模块堆叠时首页第一页/最近添加全是第一个模块（番茄），
+    // 其他平台（喜马拉雅/听友FM/悦听吧/275/猫耳）根本露不出来
+    const out = [], seen = new Set();
+    const maxLen = Math.max(0, ...perEntry.map(a => a.length));
+    for (let i = 0; i < maxLen; i++) {
+      for (const arr of perEntry) {
+        const rec = arr[i];
+        if (!rec || seen.has(rec.id)) continue;
+        seen.add(rec.id); out.push(rec);
+      }
     }
     return out;
   });
@@ -2018,7 +2045,7 @@ function absItem(rec, absLib, userId, expanded, chapters) {
     mediaType: absLib.mediaType, media: null, numFiles: chapters ? chapters.length : 0, size: 0,
     userMediaProgress: null, userMediaProgressId: null,
   };
-  const prog = userData[userId]?.[rec.id]?.absProgress;
+  const prog = absProgressOf(userId, rec.id);
   if (prog) { item.userMediaProgress = { id: 'prog-' + rec.id, userId, libraryItemId: rec.id, episodeId: prog.episodeId || null, duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: null }; item.userMediaProgressId = item.userMediaProgress.id; }
   if (absLib.mediaType === 'podcast') {
     const episodes = (chapters || []).map((ch, i) => absEpisode(rec, ch, i));
@@ -2071,6 +2098,7 @@ function absSaveProgress(userId, itemId, episodeId, body) {
     isFinished: body.isFinished != null ? !!body.isFinished : !!prev.isFinished,
     lastUpdate: Date.now(), startedAt: prev.startedAt || Date.now(),
   };
+  if (registry[itemId]) d.snapshot = snapshotOf(registry[itemId]); // registry 丢失时继续收听可重建
   d.position = Math.round(currentTime * TICKS);
   d.lastPlayed = Date.now();
   saveUserData();
@@ -2110,7 +2138,7 @@ async function absApi(req, res, url, pathname) {
     const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const lib = absLibrary(absLib);
-    if (q.get('include') === 'filterdata') lib.filterData = absFilterData(absLib);
+    if (/filterdata/i.test(q.get('include') || '')) { lib.filterData = absFilterData(absLib); lib.filterdata = lib.filterData; }
     return sendJson(res, 200, { library: lib });
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/filterdata$/))) {
@@ -2121,13 +2149,45 @@ async function absApi(req, res, url, pathname) {
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/items$/))) {
     const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
-    let recs = await absCollect(absLib);
     const filter = q.get('filter') || '';
+    let recs = null;
     if (filter.startsWith('genres.')) {
-      let g = decodeURIComponent(filter.slice(7));
-      try { const dec = Buffer.from(g, 'base64').toString('utf8'); if (dec && !dec.includes('\ufffd')) g = dec; } catch { /* plain */ }
-      recs = recs.filter(r => absGenresOf(r).includes(g));
+      // ABS 客户端把 genre 名 base64 编码后放 filter=genres.<b64>；明文也认。
+      // 只在解码结果命中已知分类/入口/模块名时才采用，避免明文中文被误解码。
+      const rawG = decodeURIComponent(filter.slice(7));
+      const lib0 = allLibraries().find(l => l.id === absLib.libId);
+      const rootItems = libraryRootItems(lib0, '');
+      const known = new Set([...rootItems.map(e => e.Name), ...lib0.moduleIds.map(mid => clean((modules[mid]?.metadata?.title || mid).replace(/^xn·/, '')))]);
+      let g = rawG;
+      if (!known.has(g)) {
+        try { const dec = Buffer.from(rawG, 'base64url').toString('utf8'); if (known.has(dec)) g = dec; } catch { /* plain */ }
+      }
+      const entryItem = rootItems.find(e => e.Name === g);
+      const modId = lib0.moduleIds.find(mid => clean((modules[mid]?.metadata?.title || mid).replace(/^xn·/, '')) === g);
+      if (entryItem) {
+        // 分类直达该入口现拉（absCollect 每模块只取前 2 入口，其他分类过滤会是空）
+        const entryRec = registry[entryItem.Id];
+        const mod = entryRec && enabledModule(entryRec.moduleId);
+        recs = [];
+        if (mod) {
+          try {
+            const list = await cached(`entry:${entryRec.moduleId}:${entryRec.entryId}:1`, 5 * 60 * 1000, () => mod.callEntry(entryRec.entryId, { page: 1 }));
+            const seen2 = new Set();
+            for (const raw of Array.isArray(list) ? list : []) {
+              if (!raw || !(raw.link || raw.id)) continue;
+              const id = registerItem(entryRec.moduleId, lib0.id, raw, entryRec.id);
+              if (seen2.has(id)) continue;
+              seen2.add(id); recs.push(registry[id]);
+            }
+          } catch (err) { console.error('[abs] genre collect', g, err.message); }
+        }
+      } else if (modId) {
+        recs = (await absCollect(absLib)).filter(r => r.moduleId === modId);
+      } else {
+        recs = (await absCollect(absLib)).filter(r => absGenresOf(r).includes(g));
+      }
     }
+    if (!recs) recs = await absCollect(absLib);
     const limit = Number(q.get('limit') || 0);
     const page = Number(q.get('page') || 0);
     let results = recs.map(r => absItem(r, absLib, user.id, false, null));
@@ -2138,13 +2198,23 @@ async function absApi(req, res, url, pathname) {
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/personalized$/))) {
     const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
-    const recs = await absCollect(absLib);
     const shelfType = absLib.mediaType;
     const shelves = [];
-    const continueEntities = Object.entries(userData[user.id] || {})
-      .filter(([id, d]) => d.absProgress && !d.absProgress.isFinished && registry[id]?.libraryId === absLib.libId)
+    // 继续收听 shelf 恒返回（无进度 entities 为空）：省略该 shelf 时 Rex 首页该行报「暂时无法加载」
+    const continueEntities = absProgressEntries()
+      .filter(([id, { prog, snapshot }]) => {
+        if (prog.isFinished) return false;
+        if (!registry[id] && snapshot) { registry[id] = { id, ...snapshot }; saveRegistry(); }
+        return registry[id]?.libraryId === absLib.libId;
+      })
+      .sort((a, b) => (b[1].prog.lastUpdate || 0) - (a[1].prog.lastUpdate || 0))
+      .slice(0, 20)
       .map(([id]) => absItem(registry[id], absLib, user.id, false, null));
-    if (continueEntities.length) shelves.push({ id: 'continue-listening', label: '继续收听', labelStringKey: 'LabelContinueListening', type: shelfType, entities: continueEntities, total: continueEntities.length });
+    shelves.push({ id: 'continue-listening', label: '继续收听', labelStringKey: 'LabelContinueListening', type: shelfType, entities: continueEntities, total: continueEntities.length });
+    // 书单收集慢时不拖死整个 personalized：超时先回继续收听等已有 shelf，收集在后台继续并入缓存
+    let recs = [];
+    try { recs = await withTimeout(absCollect(absLib), 8000, 'abs personalized collect'); }
+    catch (err) { console.error('[abs] personalized collect', err.message); }
     // 按模块拆行，给首页分类感
     const lib = allLibraries().find(l => l.id === absLib.libId);
     for (const mid of lib.moduleIds) {
@@ -2155,8 +2225,10 @@ async function absApi(req, res, url, pathname) {
       shelves.push({ id: 'module-' + mid, label: name, labelStringKey: null, type: shelfType, entities, total: modRecs.length });
     }
     const entities = recs.slice(0, 20).map(r => absItem(r, absLib, user.id, false, null));
-    shelves.push({ id: 'recently-added', label: '最近添加', labelStringKey: 'LabelRecentlyAdded', type: shelfType, entities, total: entities.length });
-    shelves.push({ id: 'discover', label: '发现', labelStringKey: 'LabelDiscover', type: shelfType, entities: shuffle(entities).slice(0, 10), total: Math.min(10, entities.length) });
+    if (entities.length) {
+      shelves.push({ id: 'recently-added', label: '最近添加', labelStringKey: 'LabelRecentlyAdded', type: shelfType, entities, total: entities.length });
+      shelves.push({ id: 'discover', label: '发现', labelStringKey: 'LabelDiscover', type: shelfType, entities: shuffle(entities).slice(0, 10), total: Math.min(10, entities.length) });
+    }
     return sendJson(res, 200, shelves);
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/search$/))) {
@@ -2247,6 +2319,9 @@ async function absApi(req, res, url, pathname) {
     const list = Array.isArray(body) ? body : (body.sessions || [body]);
     for (const s of list) if (s?.libraryItemId) absSaveProgress(user.id, s.libraryItemId, s.episodeId, s);
     return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/me/progress' && req.method === 'GET') {
+    return sendJson(res, 200, absProgressEntries().map(([itemId, { prog }]) => ({ id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: prog.episodeId || null, duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: null })));
   }
   if ((m = pathname.match(/^\/api\/me\/progress\/([^/]+)(?:\/([^/]+))?$/))) {
     const itemId = m[1], episodeId = m[2] || null;
