@@ -1,5 +1,5 @@
 {
-  "version": "0.6.2",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.2/rexemby-v0.6.2.tgz",
-  "notes": "账号登录卡片加「已登录」标识：扫码/短信/粘贴 Cookie/模块登录页任一方式登录后，平台卡片下方绿点显示已登录；未登录显示原登录方式。"
+  "version": "0.6.3",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.3/rexemby-v0.6.3.tgz",
+  "notes": "修复网易云扫码登录后「已登录」标识不显示：CK 服务返回的网易云 Cookie 形态（对象/JSON/裸值）统一解包后再存，判定兼容。"
 }

@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.2';
+const APP_VERSION = '0.6.3';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2092,7 +2092,9 @@ async function qrLoginStatus(session) {
   if (state === 'scanned') return { state: 'scanned', message: '已扫码，请在手机上确认登录' };
   if (state === 'expired') { ckLoginSessions.delete(session); return { state: 'expired', message: '二维码已过期，请重新打开' }; }
   if (state === 'success') {
-    const cookie = String(json.cookie || '').trim();
+    // CK 各平台 cookie 形态不一（QQ 是字符串，网易可能是对象/JSON 串/裸 MUSIC_U 值），统一解包成 k=v; 串再存
+    let cookie = unpackCredCookie(json.cookie ?? json.cookies ?? '');
+    if (rec.platform === 'wy' && cookie && !/MUSIC_U\s*=/i.test(cookie) && /^[0-9a-fA-F]{32,}$/.test(cookie.replace(/[\s"'“”‘’]+/g, ''))) cookie = 'MUSIC_U=' + cookie.replace(/[\s"'“”‘’]+/g, '');
     if (!cookie) return { state: 'pending', message: '已确认，但没取到登录 Cookie，请重新扫码' };
     return qrLoginDone(session, rec, cookie, json.nickname);
   }
@@ -2151,7 +2153,7 @@ function unpackCredRaw(v, depth = 0) {
   if (typeof v !== 'string') return v;
   const t = v.trim();
   if (!t) return '';
-  if (/%3[db]|%26|%7[bd]|%22/i.test(t) && !t.includes('=') && !t.includes(';')) {
+  if (/%3[db]|%26|%7[bd]|%22/i.test(t) && !t.includes(';')) {
     try { return unpackCredRaw(decodeURIComponent(t), depth + 1); } catch { /* 原样 */ }
   }
   if (/^["'“”‘’{[]/.test(t)) {
@@ -2190,7 +2192,7 @@ function paramCred(id, name) {
 // 各平台凭据位置：storage 键（扫码/短信/登录页写回）+ Cookie 参数（粘贴）
 const PLATFORM_CREDS = {
   wy: { storage: ['ncm:loginCookie', 'msWyCookie'], param: 'wy_cookie',
-    ok: ck => !!credCookieVal(ck, 'MUSIC_U') || /^[0-9a-fA-F]{32,}$/.test(ck.replace(/[\s"'“”‘’]+/g, '')) },
+    ok: ck => !!credCookieVal(ck, 'MUSIC_U') || !!credCookieVal(ck, 'music_u') || /^[0-9a-fA-F]{32,}$/.test(ck.replace(/[\s"'“”‘’]+/g, '')) },
   qq: { storage: ['msTxCookie'], param: 'tx_cookie',
     ok: ck => !!credCookieVal(ck, 'uin') && !!(credCookieVal(ck, 'qm_keyst') || credCookieVal(ck, 'qqmusic_key') || credCookieVal(ck, 'musickey') || credCookieVal(ck, 'p_skey')) },
   kg: { storage: ['msKgCookie'], param: 'kg_cookie',
