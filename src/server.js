@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.5';
+const APP_VERSION = '0.6.6';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -448,12 +448,147 @@ async function enrichSpCovers(list) {
     if (cover) { raw.coverUrl = cover; raw.posterPath = cover; raw.detailPoster = cover; raw.backdropPath = cover; raw.avatar = cover; }
   }));
 }
+
+// Spotify 详情曲目兜底：飞牛家庭网络连不上 open/embed.spotify.com（DNS 污染/
+// SNI 重置，同 workers.dev/GitHub），模块 loadDetail 拿不到嵌入页就回空，
+// 卡片点开只有封面没歌。固定名单（歌手/This Is/热门专辑/榜单）改走
+// iTunes 公开接口取曲目（Deezer 兜底），曲目链接用模块 ms: 身份链
+// （p:'sp'，点播照旧五平台按歌名+歌手匹配全曲），不依赖 Spotify 域名。
+const SP_KNOWN = {
+  'spc:ar:2elBjNSdBE2Y3f0j1mjrql': { artist: '周杰伦', country: 'CN', limit: 10 },
+  'spc:ar:06HL4z0CvFAxyc27GXpf02': { artist: 'Taylor Swift', limit: 10 },
+  'spc:ar:6eUKZXaKkcviH0Ku9w2n3V': { artist: 'Ed Sheeran', limit: 10 },
+  'spc:ar:0du5cEVh5yTK9QJze8zA0C': { artist: 'Bruno Mars', limit: 10 },
+  'spc:ar:4dpARuHxo51G3z768sgnrY': { artist: 'Adele', limit: 10 },
+  'spc:ar:6qqNVTkY8uBg9cP3Jd7DAH': { artist: 'Billie Eilish', limit: 10 },
+  'spc:pl:37i9dQZF1DX5KpP2LN299J': { artist: 'Taylor Swift', limit: 50 },
+  'spc:pl:37i9dQZF1DWWxPM4nWdhyI': { artist: 'Ed Sheeran', limit: 50 },
+  'spc:pl:37i9dQZF1DX6cg4h2PoN9y': { artist: 'Billie Eilish', limit: 50 },
+  'spc:al:3T4tUhGYeRNVUGevb0wThu': { artist: 'Ed Sheeran', album: '÷ (Deluxe)' },
+  'spc:al:151w1FgRZfnKZA9FEcg9Z3': { artist: 'Taylor Swift', album: 'Midnights' },
+  'spc:al:7aJuG4TFXa2hmE4z1yxc3n': { artist: 'Billie Eilish', album: 'HIT ME HARD AND SOFT' },
+  'spc:pl:37i9dQZF1DXcBWIGoYBM5M': { chart: true },
+  'spc:pl:37i9dQZEVXbMDoHDwVN2tF': { chart: true },
+  'spc:pl:37i9dQZEVXbLRQDuF5jeBp': { chart: true },
+  'spc:pl:37i9dQZF1DX4JAvHpjipBk': { chart: true },
+};
+const spTrackCache = new Map();
+const spNorm = v => String(v || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '');
+function spFallbackTrack(t) {
+  const dur = Math.round(Number(t.duration) || 0);
+  const payload = {
+    p: 'sp', id: String(t.id || ''), songmid: '', hash: '', rid: '', copyrightId: '',
+    contentId: '', SQFileHash: '', HQFileHash: '', FileHash: '', albumId: '',
+    name: t.name || '', singer: t.singer || '', albumName: t.album || '',
+    durationSec: dur, mediaMid: '',
+    interval: dur > 0 ? Math.floor(dur / 60) + ':' + String(dur % 60).padStart(2, '0') : '',
+  };
+  const link = 'ms:' + Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const cover = t.cover || '';
+  return {
+    id: link, type: 'url', mediaType: 'song', title: t.name || '', originalTitle: t.name || '',
+    description: [t.singer, 'Spotify'].filter(Boolean).join(' · '), link,
+    duration: dur, coverUrl: cover, posterPath: cover, detailPoster: cover, backdropPath: cover,
+    albumName: t.album || '', peoples: t.singer ? [{ id: 'sp-' + spNorm(t.singer), title: t.singer }] : [],
+    genreTitle: 'Spotify', source: '夏恩聚合音乐', musicSource: 'sp', musicSourceName: 'Spotify',
+  };
+}
+async function spFetchJson(url) {
+  const r = await fetch(url, {
+    headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function spItunesTracks(known) {
+  const country = known.country || 'US';
+  if (known.chart) {
+    const j = await spFetchJson('https://itunes.apple.com/us/rss/topsongs/limit=50/json');
+    return (j.feed?.entry || []).map(e => spFallbackTrack({
+      id: e.id?.attributes?.['im:id'], name: e['im:name']?.label, singer: e['im:artist']?.label,
+      album: e['im:collection']?.['im:name']?.label,
+      cover: (e['im:image'] || []).slice(-1)[0]?.label?.replace(/\/\d+x\d+bb\./, '/600x600bb.'),
+    })).filter(t => t.title);
+  }
+  if (known.album) {
+    const q = new URLSearchParams({ term: known.album + ' ' + known.artist, entity: 'album', limit: '10', country });
+    const j = await spFetchJson('https://itunes.apple.com/search?' + q);
+    const wantA = spNorm(known.artist), wantT = spNorm(known.album);
+    const cands = (j.results || []).filter(a => spNorm(a.artistName).includes(wantA) || wantA.includes(spNorm(a.artistName)));
+    cands.sort((a, b) => (spNorm(b.collectionName) === wantT) - (spNorm(a.collectionName) === wantT));
+    const alb = cands[0];
+    if (!alb) return [];
+    const d = await spFetchJson(`https://itunes.apple.com/lookup?id=${alb.collectionId}&entity=song&country=${country}`);
+    return (d.results || []).filter(x => x.wrapperType === 'track').map(x => spFallbackTrack({
+      id: x.trackId, name: x.trackName, singer: x.artistName, album: x.collectionName,
+      duration: (x.trackTimeMillis || 0) / 1000,
+      cover: String(x.artworkUrl100 || '').replace(/\/100x100bb\./, '/600x600bb.'),
+    }));
+  }
+  const q = new URLSearchParams({ term: known.artist, entity: 'musicArtist', limit: '5', country });
+  const j = await spFetchJson('https://itunes.apple.com/search?' + q);
+  const want = spNorm(known.artist);
+  const art = (j.results || []).find(a => spNorm(a.artistName) === want) || (j.results || [])[0];
+  if (!art) return [];
+  const d = await spFetchJson(`https://itunes.apple.com/lookup?id=${art.artistId}&entity=song&limit=${known.limit || 10}&country=${country}`);
+  return (d.results || []).filter(x => x.wrapperType === 'track').map(x => spFallbackTrack({
+    id: x.trackId, name: x.trackName, singer: x.artistName, album: x.collectionName,
+    duration: (x.trackTimeMillis || 0) / 1000,
+    cover: String(x.artworkUrl100 || '').replace(/\/100x100bb\./, '/600x600bb.'),
+  }));
+}
+async function spDeezerTracks(known) {
+  const dz = t => spFallbackTrack({
+    id: t.id, name: t.title, singer: t.artist?.name, album: t.album?.title,
+    duration: t.duration, cover: t.album?.cover_xl || t.album?.cover_big || '',
+  });
+  if (known.chart) {
+    const j = await spFetchJson('https://api.deezer.com/chart/0/tracks?limit=50');
+    return (j.data || []).map(dz);
+  }
+  if (known.album) {
+    const j = await spFetchJson('https://api.deezer.com/search/album?q=' + encodeURIComponent(known.artist + ' ' + known.album));
+    const wantA = spNorm(known.artist), wantT = spNorm(known.album);
+    const cands = (j.data || []).filter(a => spNorm(a.artist?.name).includes(wantA));
+    cands.sort((a, b) => (spNorm(b.title) === wantT) - (spNorm(a.title) === wantT));
+    if (!cands[0]) return [];
+    const d = await spFetchJson(`https://api.deezer.com/album/${cands[0].id}/tracks`);
+    const cover = cands[0].cover_xl || cands[0].cover_big || '';
+    return (d.data || []).map(t => dz({ ...t, album: { title: cands[0].title, cover_xl: cover } }));
+  }
+  const j = await spFetchJson('https://api.deezer.com/search/artist?q=' + encodeURIComponent(known.artist));
+  const want = spNorm(known.artist);
+  const art = (j.data || []).find(a => spNorm(a.name) === want) || (j.data || [])[0];
+  if (!art) return [];
+  const d = await spFetchJson(`https://api.deezer.com/artist/${art.id}/top?limit=${known.limit || 10}`);
+  return (d.data || []).map(dz);
+}
+async function spFallbackTracks(link) {
+  const known = SP_KNOWN[link];
+  if (!known) return [];
+  const hit = spTrackCache.get(link);
+  if (hit && hit.exp > Date.now()) return hit.tracks.map(t => ({ ...t }));
+  let tracks = [], source = '';
+  // 歌手热门 Deezer 排序更准；周杰伦要中文歌名走 iTunes CN，专辑/榜单 iTunes 更准
+  const order = (known.album || known.chart || known.country)
+    ? [['itunes', spItunesTracks], ['deezer', spDeezerTracks]]
+    : [['deezer', spDeezerTracks], ['itunes', spItunesTracks]];
+  for (const [name, fn] of order) {
+    try { tracks = await fn(known); } catch (e) { console.error('[sp-fallback]', name, link, e.cause?.code || e.message); }
+    if (tracks.length) { source = name; break; }
+  }
+  console.log('[sp-fallback]', link, source || 'none', tracks.length);
+  spTrackCache.set(link, { tracks, exp: Date.now() + (tracks.length ? 6 * 3600 * 1000 : 5 * 60 * 1000) });
+  return tracks.map(t => ({ ...t }));
+}
 async function entryItems(rec, userId, serverUrl, token, page = 1) {
   const mod = enabledModule(rec.moduleId);
   if (!mod) return [];
   let list = await cached(`entry:${rec.moduleId}:${rec.entryId}:${page}`, 5 * 60 * 1000,
     () => mod.callEntry(rec.entryId, { page }));
   if (rec.entryId === 'spAlbumRow' && (!Array.isArray(list) || !list.length)) list = SP_ALBUM_FALLBACK;
+  if (rec.entryId === 'spChartRow' && (!Array.isArray(list) || !list.length)) list = await spFallbackTracks('spc:pl:37i9dQZF1DXcBWIGoYBM5M');
   if (!Array.isArray(list)) return [];
   await enrichSpCovers(list);
   rec.childCount = list.length; saveRegistry();
@@ -468,15 +603,22 @@ async function detailItems(rec, userId, serverUrl, token) {
   const mod = enabledModule(rec.moduleId);
   if (!mod) return [];
   const detail = await cached(`detail:${rec.moduleId}:${rec.link}`, 10 * 60 * 1000, () => mod.loadDetail(rec.link));
-  if (!detail || typeof detail !== 'object') return [];
-  const children = detail.tracks || detail.episodeItems || detail.childItems || [];
+  let children = (detail && typeof detail === 'object' && !Array.isArray(detail))
+    ? (detail.tracks || detail.episodeItems || detail.childItems || []) : [];
+  // Spotify 卡片在飞牛拉不到嵌入页时详情为空：固定名单走 iTunes/Deezer 兜底曲目
+  let spFallback = false;
+  if (!children.length && SP_KNOWN[rec.link]) {
+    children = await spFallbackTracks(rec.link);
+    spFallback = children.length > 0;
+  }
+  if (!children.length) return [];
   rec.childCount = children.length; saveRegistry();
   return children.filter(x => x && (x.link || x.id)).map((raw, i) => {
-    const merged = { ...raw, episode: raw.episode || raw.episodeNumber || i + 1, coverUrl: raw.coverUrl || raw.posterPath || detail.coverUrl || detail.posterPath || '' };
+    const merged = { ...raw, episode: raw.episode || raw.episodeNumber || i + 1, coverUrl: raw.coverUrl || raw.posterPath || detail?.coverUrl || detail?.posterPath || '' };
     const id = registerItem(rec.moduleId, rec.libraryId, merged, rec.id);
     registry[id].order = i;
-    if (detail.tracks || detail.episodeItems) registry[id].kind = 'track';
-    registry[id].parentTitle = detail.title || rec.raw?.title || '';
+    if (spFallback || detail?.tracks || detail?.episodeItems) registry[id].kind = 'track';
+    registry[id].parentTitle = detail?.title || rec.raw?.title || '';
     return toEmbyItem(registry[id], userId, serverUrl, token);
   });
 }
@@ -496,6 +638,18 @@ async function searchItems(lib, keyword, userId, serverUrl, token) {
   }
   return out;
 }
+// Spotify/苹果/YouTube 等跨平台曲目点播要五腿匹配，15 秒不够；普通歌曲保持 15 秒
+function spMatchTimeoutMs(link) {
+  try {
+    const m = /^ms:([A-Za-z0-9_-]+)$/.exec(String(link || ''));
+    if (m) {
+      const info = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
+      if (['sp', 'amp', 'yt'].includes(info.p)) return 45000;
+    }
+    if (/^spq:/.test(String(link || ''))) return 45000;
+  } catch { /* ignore */ }
+  return 15000;
+}
 async function resolveResource(rec) {
   const mod = enabledModule(rec.moduleId);
   if (!mod) throw new Error('module disabled');
@@ -509,7 +663,7 @@ async function resolveResource(rec) {
         id: String(raw.id || ''), type: 'other',
         seriesName: String(rec.parentTitle || ''), episodeName: String(raw.title || ''),
         link: String(rec.link || ''), season: '1', episode: String(raw.episode || 1),
-      }), 15000, 'loadResource');
+      }), spMatchTimeoutMs(rec.link), 'loadResource');
     } catch (e) { console.error('[resource]', rec.moduleId, e.message, (Date.now() - t0) + 'ms'); }
     const first = Array.isArray(list) ? list.find(x => x && x.url) : null;
     const resolved = first || (raw.videoUrl ? { name: raw.title || '播放', url: raw.videoUrl, customHeaders: raw.customHeaders } : null);

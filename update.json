@@ -1,5 +1,5 @@
 {
-  "version": "0.6.5",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.5/rexemby-v0.6.5.tgz",
-  "notes": "修复 Spotify 歌手热门歌曲/This Is 精选封面占位：无封面卡片服务端现拉嵌入页补真实封面（固定名单兜底），旧注册条目取封面时自动补齐，空封面不再覆盖已有封面。"
+  "version": "0.6.6",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.6/rexemby-v0.6.6.tgz",
+  "notes": "修复 Spotify 三排点开只有封面没歌：飞牛连不上 Spotify 嵌入页时，歌手/This Is/热门专辑/榜单详情改走 iTunes/Deezer 兜底曲目（点播五平台匹配），跨平台匹配取址超时放宽到 45 秒。"
 }
