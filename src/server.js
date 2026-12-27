@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.8';
+const APP_VERSION = '0.4.9';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -17,6 +17,8 @@ const PORT = Number(process.env.PORT || 8097);
 const HOST = process.env.HOST || '0.0.0.0';
 const SERVER_ID = 'rexemby-' + crypto.createHash('sha1').update(ROOT).digest('hex').slice(0, 16);
 fs.mkdirSync(DATA, { recursive: true });
+const COVERS_DIR = path.join(DATA, 'covers');
+fs.mkdirSync(COVERS_DIR, { recursive: true });
 
 // ---------- 配置 ----------
 const CONFIG_FILE = path.join(DATA, 'config.json');
@@ -270,7 +272,15 @@ function cacheInfo() {
   let bytes = 0;
   for (const [k, v] of cache) { const b = v.bytes || 0; bytes += b; const c = cacheCat(k); cats[c].count++; cats[c].bytes += b; }
   for (const c of Object.keys(cats)) { cats[c].hits = cacheStats.byCat[c]?.hits || 0; cats[c].misses = cacheStats.byCat[c]?.misses || 0; }
-  return { count: cache.size, bytes, hits: cacheStats.hits, misses: cacheStats.misses, cats };
+  // 封面落盘缓存（data/covers）计入封面分类
+  try {
+    for (const f of fs.readdirSync(COVERS_DIR)) {
+      if (f.endsWith('.tmp')) continue;
+      const st = fs.statSync(path.join(COVERS_DIR, f));
+      if (st.isFile()) { cats.cover.count++; cats.cover.bytes += st.size; bytes += st.size; }
+    }
+  } catch { /* ignore */ }
+  return { count: cache.size + cats.cover.count, bytes, hits: cacheStats.hits, misses: cacheStats.misses, cats };
 }
 async function cached(key, ttlMs, fn) {
   const hit = cache.get(key);
@@ -564,6 +574,107 @@ function latestItems(userId, serverUrl, token, parentId, limit) {
 }
 const placeholderSvg = name => `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#2a2a35"/><text x="300" y="320" font-size="42" fill="#ccc" text-anchor="middle" font-family="sans-serif">${String(name || 'RexEmby').replace(/[<>&"]/g, '')}</text></svg>`;
 
+// ---------- 封面缓存（落盘 data/covers + 长缓存头 + ETag） ----------
+// 以前 getCoverArt/Images 直接 302 到上游 CDN，客户端每次进资料库都重新拉海报。
+// 现在服务端下载一次存 data/covers/（按 coverArt id 哈希命名，poster 变化时文件名随之变化），
+// 返回 Cache-Control: public, max-age=604800, immutable + ETag，If-None-Match 命中回 304。
+const COVER_CACHE_CONTROL = 'public, max-age=604800, immutable';
+const COVER_EXT_BY_TYPE = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/svg+xml': '.svg', 'image/x-icon': '.ico', 'image/vnd.microsoft.icon': '.ico', 'image/avif': '.avif', 'image/bmp': '.bmp' };
+const COVER_TYPE_BY_EXT = Object.fromEntries(Object.entries(COVER_EXT_BY_TYPE).map(([t, e]) => [e, t]));
+const coverInflight = new Map();
+function coverFileBase(coverKey, poster) {
+  return crypto.createHash('sha256').update(String(coverKey) + '|' + String(poster)).digest('hex');
+}
+function findCachedCover(base) {
+  for (const ext of Object.keys(COVER_TYPE_BY_EXT)) {
+    const file = path.join(COVERS_DIR, base + ext);
+    try { const st = fs.statSync(file); if (st.isFile() && st.size > 0) return { file, ext, size: st.size }; } catch { /* miss */ }
+  }
+  return null;
+}
+function sendCoverBuffer(req, res, buf, contentType, etag) {
+  const inm = String(req.headers['if-none-match'] || '');
+  if (inm && inm.split(',').map(x => x.trim().replace(/^W\//, '')).includes(etag)) {
+    res.writeHead(304, { 'cache-control': COVER_CACHE_CONTROL, etag });
+    return res.end();
+  }
+  res.writeHead(200, { 'content-type': contentType, 'content-length': buf.length, 'cache-control': COVER_CACHE_CONTROL, etag });
+  return res.end(req.method === 'HEAD' ? undefined : buf);
+}
+async function downloadCover(poster) {
+  if (poster.startsWith('data:')) {
+    const m = poster.match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/);
+    if (!m) throw new Error('bad data uri');
+    const buf = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]), 'utf8');
+    return { buf, contentType: m[1] || 'image/png' };
+  }
+  const u = new URL(poster);
+  if (!/^https?:$/.test(u.protocol)) throw new Error('bad cover url');
+  const r = await fetch(u, {
+    headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', referer: u.origin + '/', accept: 'image/*,*/*;q=0.8' },
+    signal: AbortSignal.timeout(10000), redirect: 'follow',
+  });
+  if (!r.ok) throw new Error('cover http ' + r.status);
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (!buf.length || buf.length > 10 * 1024 * 1024) throw new Error('cover size ' + buf.length);
+  let contentType = String(r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!COVER_EXT_BY_TYPE[contentType]) {
+    // 上游 content-type 不靠谱时按文件头嗅探
+    if (buf[0] === 0xff && buf[1] === 0xd8) contentType = 'image/jpeg';
+    else if (buf.subarray(0, 4).toString('hex') === '89504e47') contentType = 'image/png';
+    else if (buf.subarray(0, 4).toString() === 'RIFF') contentType = 'image/webp';
+    else if (buf.subarray(0, 3).toString() === 'GIF') contentType = 'image/gif';
+    else if (buf.subarray(0, 200).toString().includes('<svg')) contentType = 'image/svg+xml';
+    else throw new Error('not image: ' + contentType);
+  }
+  return { buf, contentType };
+}
+async function serveCover(req, res, coverKey, poster, title) {
+  if (!poster) {
+    const svg = placeholderSvg(title || 'RexEmby');
+    const etag = '"' + crypto.createHash('sha1').update(svg).digest('hex') + '"';
+    return sendCoverBuffer(req, res, Buffer.from(svg), 'image/svg+xml', etag);
+  }
+  const base = coverFileBase(coverKey, poster);
+  const hit = findCachedCover(base);
+  if (hit) {
+    cacheStat('cover:' + coverKey, true);
+    const etag = '"' + base.slice(0, 32) + '-' + hit.size + '"';
+    // 304 时不读文件
+    const inm = String(req.headers['if-none-match'] || '');
+    if (inm && inm.split(',').map(x => x.trim().replace(/^W\//, '')).includes(etag)) {
+      res.writeHead(304, { 'cache-control': COVER_CACHE_CONTROL, etag });
+      return res.end();
+    }
+    return sendCoverBuffer(req, res, fs.readFileSync(hit.file), COVER_TYPE_BY_EXT[hit.ext] || 'image/jpeg', etag);
+  }
+  cacheStat('cover:' + coverKey, false);
+  try {
+    let job = coverInflight.get(base);
+    if (!job) {
+      job = (async () => {
+        const { buf, contentType } = await downloadCover(poster);
+        const ext = COVER_EXT_BY_TYPE[contentType] || '.jpg';
+        const file = path.join(COVERS_DIR, base + ext);
+        fs.writeFileSync(file + '.tmp', buf);
+        fs.renameSync(file + '.tmp', file);
+        return { buf, contentType };
+      })();
+      coverInflight.set(base, job);
+      job.finally(() => coverInflight.delete(base)).catch(() => {});
+    }
+    const { buf, contentType } = await job;
+    const etag = '"' + base.slice(0, 32) + '-' + buf.length + '"';
+    return sendCoverBuffer(req, res, buf, contentType, etag);
+  } catch (e) {
+    // 下载失败不缓存占位图（短缓存），下次进库可重试；不 302，避免客户端反复拉上游
+    console.log('[cover] download failed', coverKey, e.message);
+    const svg = placeholderSvg(title || 'RexEmby');
+    res.writeHead(200, { 'content-type': 'image/svg+xml', 'content-length': Buffer.byteLength(svg), 'cache-control': 'public, max-age=300' });
+    return res.end(svg);
+  }
+}
+
 // ---------- HTTP ----------
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -639,9 +750,7 @@ const server = http.createServer(async (req, res) => {
       const rec = registry[id];
       const libI = allLibraries().find(l => l.id === id);
       const poster = libI ? moduleIcon(libI.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
-      if (poster) { res.writeHead(302, { location: poster }); return res.end(); }
-      res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
-      return res.end(placeholderSvg(rec?.raw?.title || 'RexEmby'));
+      return serveCover(req, res, id, poster, rec?.raw?.title || libI?.name);
     }
     if (!user) return sendJson(res, 401, { error: 'unauthorized' });
     const token = sign(user.id);
@@ -786,9 +895,7 @@ const server = http.createServer(async (req, res) => {
       const rec = registry[m[1]];
       const lib3 = allLibraries().find(l => l.id === m[1]);
       const poster = lib3 ? moduleIcon(lib3.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
-      if (poster) { res.writeHead(302, { location: poster }); return res.end(); }
-      res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
-      return res.end(placeholderSvg(rec?.raw?.title || 'RexEmby'));
+      return serveCover(req, res, m[1], poster, rec?.raw?.title || lib3?.name);
     }
     if (/^\/Items\/[^/]+\/(Similar|ThemeMedia|Ancestors|SpecialFeatures)$/.test(pathname)) {
       return sendJson(res, 200, pathname.endsWith('ThemeMedia') ? {} : []);
@@ -1332,7 +1439,8 @@ async function subsonicApi(req, res, url, pathname) {
         return subJson(res, method === 'getTopSongs' ? { topSongs: { song: songs } } : { similarSongs2: { song: songs } });
       }
       case 'getCoverArt': {
-        const id = (q.get('id') || '').split('~')[0];
+        const coverKey = q.get('id') || '';
+        const id = coverKey.split('~')[0];
         const rec = registry[id];
         let poster = rec ? posterOf(rec.raw || {}) : '';
         if (rec?.entryId && (!poster || poster === moduleIcon(rec.moduleId))) {
@@ -1349,9 +1457,7 @@ async function subsonicApi(req, res, url, pathname) {
         }
         if (!poster && id === FAVORITES_PLAYLIST_ID) poster = moduleIcon('xiaen.music');
         if (!poster && rec) poster = moduleIcon(rec.moduleId);
-        if (poster) { res.writeHead(302, { location: poster }); return res.end(); }
-        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
-        return res.end(placeholderSvg(rec?.raw?.title || 'RexEmby'));
+        return serveCover(req, res, coverKey || id, poster, rec?.raw?.title);
       }
       case 'stream': case 'download': {
         const rec = registry[q.get('id') || ''];
@@ -1669,9 +1775,7 @@ async function absApi(req, res, url, pathname) {
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/cover$/))) {
     const rec = registry[m[1]];
     const poster = rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '';
-    if (poster) { res.writeHead(302, { location: poster }); return res.end(); }
-    res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
-    return res.end(placeholderSvg(rec?.raw?.title || 'RexEmby'));
+    return serveCover(req, res, m[1], poster, rec?.raw?.title);
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/file\/([^/]+)$/))) {
     const ch = registry[m[2]];
@@ -1964,6 +2068,7 @@ async function panelApi(req, res, url, pathname) {
   }
   if (pathname === '/api/panel/cache/clear' && req.method === 'POST') {
     cache.clear();
+    try { for (const f of fs.readdirSync(COVERS_DIR)) fs.unlinkSync(path.join(COVERS_DIR, f)); } catch { /* ignore */ }
     return sendJson(res, 200, { ok: true, cache: cacheInfo() });
   }
   if (pathname === '/api/panel/cache/refresh' && req.method === 'POST') {
