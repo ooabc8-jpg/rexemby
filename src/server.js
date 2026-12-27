@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.5.3';
+const APP_VERSION = '0.5.4';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1965,7 +1965,7 @@ const WY_QR_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWe
 async function wyQrFetch(pathname, body, cookie) {
   const headers = { Referer: 'https://music.163.com/', 'User-Agent': WY_QR_UA, 'Content-Type': 'application/x-www-form-urlencoded' };
   if (cookie) headers.Cookie = cookie;
-  const res = await fetch('https://music.163.com' + pathname, {
+  const res = await fetch('https://interface.music.163.com' + pathname, {
     method: 'POST', headers, body, signal: AbortSignal.timeout(15000),
   });
   const text = await res.text();
@@ -2076,7 +2076,7 @@ function qrSvg(text) {
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + ' ' + dim + '" width="240" height="240" shape-rendering="crispEdges"><rect width="' + dim + '" height="' + dim + '" fill="#fff"/><path d="' + path + '" fill="#111"/></svg>';
 }
 async function neteaseQrStart(moduleId) {
-  const { json, setCookies } = await wyQrFetch('/api/login/qrcode/unikey?type=1', 'type=1');
+  const { json, setCookies } = await wyQrFetch('/api/login/qrcode/unikey?type=3', 'type=3');
   const unikey = json && (json.unikey || (json.data && json.data.unikey));
   if (!unikey) throw new Error('网易云取二维码失败，请稍后再试或粘贴 Cookie 登录');
   const session = crypto.randomBytes(16).toString('hex');
@@ -2090,7 +2090,7 @@ async function neteaseQrStart(moduleId) {
 async function neteaseQrStatus(session) {
   const rec = neteaseQrSessions.get(session);
   if (!rec || rec.exp < Date.now()) { neteaseQrSessions.delete(session); return { state: 'expired', message: '二维码已过期，请重新打开' }; }
-  const body = 'key=' + encodeURIComponent(rec.unikey) + '&type=1';
+  const body = 'key=' + encodeURIComponent(rec.unikey) + '&type=3';
   const { json, setCookies } = await wyQrFetch('/api/login/qrcode/client/login', body, rec.cookie);
   const code = json && typeof json.code === 'number' ? json.code : -1;
   if (code === 801) return { state: 'waiting', message: '用网易云音乐 App 扫码' };
@@ -2109,7 +2109,10 @@ async function neteaseQrStatus(session) {
     console.log('[netease-qr] 登录成功，凭据已写入模块 storage:', rec.moduleId);
     return { state: 'success', message: '网易云登录成功' };
   }
-  // -462 等验证/风控码：不判过期，继续轮询等用户处理
+  if (code === 8821 || code === -462 || code === 8810) {
+    neteaseQrSessions.delete(session);
+    return { state: 'risk', message: '网易云风控拦截扫码登录（' + code + '），请稍后再试，或在模块参数里粘贴 Cookie 登录' };
+  }
   return { state: 'pending', message: '等待确认中（' + code + '），若一直不动请重新打开二维码' };
 }
 
@@ -2751,6 +2754,7 @@ async function openNeteaseQr(id){closeQr();const mask=document.createElement('di
 try{const r=await api('/api/panel/netease-qr/start','POST',{id});if(r.error||!r.svg)throw new Error(r.error||'取二维码失败');document.getElementById('qrimg').innerHTML=r.svg;document.getElementById('qrmsg').textContent='用网易云音乐 App 扫码登录';
 qrTimer=setInterval(async()=>{try{const st=await api('/api/panel/netease-qr/status','POST',{session:r.session},10000);const msg=document.getElementById('qrmsg');if(!msg){closeQr();return}msg.textContent=st.message||'';
 if(st.state==='success'){closeQr();alert('网易云登录成功');render()}
+else if(st.state==='risk'){clearInterval(qrTimer);qrTimer=null}
 else if(st.state==='expired'){clearInterval(qrTimer);qrTimer=null;msg.innerHTML='二维码已过期 <a href="#" onclick="openNeteaseQr(\\''+id+'\\');return false">重新取码</a>'}}catch(e){}},2000);
 }catch(e){const msg=document.getElementById('qrmsg');if(msg)msg.textContent='取二维码失败：'+e.message+'。可改在模块参数里粘贴 Cookie 登录。'}}
 async function createCombo(){const idx=[...document.querySelectorAll('.comboentry:checked')].map(x=>S.entries[Number(x.value)]);const name=document.getElementById('comboname').value.trim();if(!name)return alert('先填库名');if(!idx.length)return alert('至少选一个入口');const r=await api('/api/panel/combo','POST',{name,entries:idx.map(e=>({moduleId:e.moduleId,entryId:e.entryId}))});alert(r.error?'创建失败：'+r.error:'组合库已创建');render()}

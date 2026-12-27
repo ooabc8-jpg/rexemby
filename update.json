@@ -1,5 +1,5 @@
 {
-  "version": "0.5.3",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.3/rexemby-v0.5.3.tgz",
-  "notes": "面板内网易云扫码登录：弹窗出二维码，扫码确认后凭据自动写回服务端；其他平台登录页只认 Rex 回调，可能需粘贴 Cookie。"
+  "version": "0.5.4",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.4/rexemby-v0.5.4.tgz",
+  "notes": "网易云扫码改用新版 type=3 接口，避开旧接口 8821 风控；风控码明确提示粘贴 Cookie。"
 }
