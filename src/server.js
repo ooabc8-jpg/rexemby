@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.3';
+const APP_VERSION = '0.6.4';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -372,11 +372,19 @@ function libraryRootItems(lib, userId) {
   saveRegistry();
   return items;
 }
+// Spotify 热门专辑兜底卡：嵌入页在飞牛网络全失败时模块返回空行，
+// 先把固定名单的卡摆出来（点开详情仍现拉嵌入页，通了就有曲目）。
+const SP_ALBUM_FALLBACK = [
+  { title: '÷ (Deluxe)', link: 'spc:al:3T4tUhGYeRNVUGevb0wThu', mediaType: 'album', description: 'Ed Sheeran', coverUrl: 'https://image-cdn-fa.spotifycdn.com/image/ab67616d0000b273ba5db46f4b838ef6027e6f96' },
+  { title: 'Midnights', link: 'spc:al:151w1FgRZfnKZA9FEcg9Z3', mediaType: 'album', description: 'Taylor Swift', coverUrl: 'https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b273bb54dde68cd23e2a268ae0f5' },
+  { title: 'HIT ME HARD AND SOFT', link: 'spc:al:7aJuG4TFXa2hmE4z1yxc3n', mediaType: 'album', description: 'Billie Eilish', coverUrl: 'https://image-cdn-fa.spotifycdn.com/image/ab67616d0000b27371d62ea7ea8a5be92d3c1f62' },
+];
 async function entryItems(rec, userId, serverUrl, token, page = 1) {
   const mod = enabledModule(rec.moduleId);
   if (!mod) return [];
-  const list = await cached(`entry:${rec.moduleId}:${rec.entryId}:${page}`, 5 * 60 * 1000,
+  let list = await cached(`entry:${rec.moduleId}:${rec.entryId}:${page}`, 5 * 60 * 1000,
     () => mod.callEntry(rec.entryId, { page }));
+  if (rec.entryId === 'spAlbumRow' && (!Array.isArray(list) || !list.length)) list = SP_ALBUM_FALLBACK;
   if (!Array.isArray(list)) return [];
   rec.childCount = list.length; saveRegistry();
   return list.filter(x => x && (x.link || x.id)).map((raw, i) => {
@@ -2126,14 +2134,15 @@ function loginPanelActions(id, mod) {
     const i = acts.findIndex(a => a.id === 'logout-mg');
     acts.splice(i >= 0 ? i + 1 : acts.length, 0,
       { id: 'login-bili', title: '登录哔哩哔哩', functionName: '', qrLogin: 'bili' },
-      { id: 'logout-bili', title: '退出哔哩哔哩登录', functionName: '', qrLogin: '' });
+      { id: 'logout-bili', title: '退出哔哩哔哩登录', functionName: '', qrLogin: '' },
+      { id: 'logout-sp', title: '退出 Spotify 登录', functionName: '', qrLogin: '' });
   }
   return acts;
 }
 // 登录相关参数（*_cookie 等）移到「模块管理」页下方「账号登录」区粘贴；模块参数里不再出现，
 // 保存模块参数也不会覆盖它们（服务端合并写入，空敏感项不改）。
 function panelGlobalParams(id, mod, loginOnly) {
-  return (mod.metadata.globalParams || [])
+  const list = (mod.metadata.globalParams || [])
     .filter(p => isLoginParam(p) === !!loginOnly)
     .map(p => ({
       name: p.name, title: p.title, type: p.type, description: p.description || '',
@@ -2142,6 +2151,16 @@ function panelGlobalParams(id, mod, loginOnly) {
       hasValue: !!(config.modules[id]?.globalParams?.[p.name]),
       value: /cookie|token|password|secret/i.test(p.name) ? '' : (config.modules[id]?.globalParams?.[p.name] ?? p.value ?? ''),
     }));
+  // Spotify 登录卡：模块无 sp_cookie 参数，面板合成一个（服务端拉嵌入页带 sp_dc）
+  if (loginOnly && id === 'xiaen.music') {
+    list.push({
+      name: 'sp_cookie', title: 'Spotify Cookie（登录，可选）', type: 'input',
+      description: '粘贴 open.spotify.com 登录 Cookie（须含 sp_dc，只粘 sp_dc 的值也可以）。Spotify 分区本身走公开数据免登录，登录不解锁个人歌单/每日推荐；填了之后服务端拉 Spotify 分区时会带上。只存本机',
+      enumOptions: null, sensitive: true,
+      hasValue: !!(config.modules[id]?.globalParams?.sp_cookie), value: '',
+    });
+  }
+  return list;
 }
 
 // 账号登录状态判定：不管扫码/短信/模块登录页（凭据写模块 storage）还是
@@ -2205,6 +2224,10 @@ const PLATFORM_CREDS = {
     ok: ck => !!credCookieVal(ck, 'userid') && !!(credCookieVal(ck, 'sid') || credCookieVal(ck, 'websid')) },
   qs: { storage: ['msQsCookie'], param: 'qs_cookie',
     ok: ck => !!credCookieVal(ck, 'sessionid') },
+  // Spotify 模块本身走公开嵌入页、无登录参数；sp_cookie 是面板专属，
+  // 服务端拉嵌入页时带 sp_dc（见 runtime）。判定须含 sp_dc 或裸长值。
+  sp: { storage: [], param: 'sp_cookie',
+    ok: ck => !!credCookieVal(ck, 'sp_dc') || /^[A-Za-z0-9_-]{40,}$/.test(ck.replace(/[\s"'“”‘’]+/g, '')) },
 };
 function ytLoggedIn(mod) {
   let t = null;
@@ -2433,12 +2456,14 @@ async function panelApi(req, res, url, pathname) {
     const body = await readBody(req);
     const mod = modules[body.id];
     if (!mod) return sendJson(res, 404, { error: 'module not found' });
-    if (body.id === 'xiaen.music' && body.actionId === 'logout-bili') {
+    if (body.id === 'xiaen.music' && (body.actionId === 'logout-bili' || body.actionId === 'logout-sp')) {
+      const param = body.actionId === 'logout-sp' ? 'sp_cookie' : 'bl_cookie';
+      const label = body.actionId === 'logout-sp' ? 'Spotify' : '哔哩哔哩';
       const cfg = config.modules[body.id] ||= { enabled: true, globalParams: {} };
-      const had = !!cfg.globalParams.bl_cookie;
-      cfg.globalParams.bl_cookie = '';
+      const had = !!cfg.globalParams[param];
+      cfg.globalParams[param] = '';
       mod.setGlobalParams(cfg.globalParams); saveConfig(); cache.clear();
-      return sendJson(res, 200, { ok: true, message: had ? '已退出哔哩哔哩登录' : '哔哩哔哩未登录（无 Cookie）', openUrl: null, note: '' });
+      return sendJson(res, 200, { ok: true, message: had ? '已退出' + label + '登录' : label + '未登录（无 Cookie）', openUrl: null, note: '' });
     }
     const action = (mod.metadata.globalActions || []).find(a => a.id === body.actionId);
     if (!action) return sendJson(res, 404, { error: 'action not found' });
@@ -2847,6 +2872,7 @@ const PLATS=[
 {key:'kw',name:'酷我音乐',hint:'短信登录',mid:'xiaen.music',login:'login-kw',logout:'logout-kw',cookie:'kw_cookie',icon:'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/29/8a/f3/298af334-baba-9c28-96e6-4c4ba5ed3e5e/AppIcon-1x_U007emarketing-0-7-0-0-sRGB-85-220-0.png/256x256bb.jpg'},
 {key:'qs',name:'汽水音乐',hint:'模块登录页',mid:'xiaen.music',login:'login-qs',logout:'logout-qs',cookie:'qs_cookie',icon:'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/ba/70/a4/ba70a4b4-79a5-13f5-f14d-0a66e15f0b44/AppIcon-0-0-1x_U007epad-0-1-0-85-220.png/256x256bb.jpg'},
 {key:'yt',name:'YouTube Music',hint:'模块登录页',mid:'xiaen.music',login:'login-yt',logout:'logout-yt',cookie:'',icon:'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/94/06/7f/94067f8a-66ba-d58a-607b-9a7deb1e5532/logo_youtube_music_2024_q4_color-0-0-1x_U007emarketing-0-0-0-7-0-0-0-85-220.png/256x256bb.jpg'},
+{key:'sp',name:'Spotify',hint:'粘贴 Cookie',mid:'xiaen.music',login:'',logout:'logout-sp',cookie:'sp_cookie',icon:'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/b6/7e/e9/b67ee97c-2d08-5e8d-b010-730e05436421/AppIcon-0-0-1x_U007epad-0-1-0-0-85-220.png/256x256bb.jpg'},
 {key:'xm',name:'喜马拉雅',hint:'粘贴 Cookie',mid:'xiaen.ximalaya',login:'',logout:'',cookie:'xm_cookie',icon:'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/b4/02/68/b40268df-ab7d-8a16-b13a-b1d356c3f067/AppIcon-0-0-1x_U007emarketing-0-8-0-sRGB-85-220.png/256x256bb.jpg'}];
 function loginMod(mid){return (((S.login||{}).modules||[]).find(m=>m.moduleId===mid))||null}
 function platLoggedIn(p){const lm=loginMod(p.mid);return !!(lm&&lm.platforms&&lm.platforms[p.key])}
@@ -2896,7 +2922,7 @@ function loginSectionHtml(){
   const plats=PLATS.filter(platVisible);
   const others=lmods.filter(m=>m.moduleId!=='xiaen.music'&&m.moduleId!=='xiaen.ximalaya');
   let h='<div class="card" style="margin-top:20px"><h3><span class="bar"></span>账号登录</h3>'
-    +'<p class="hint">点平台图标打开登录界面。网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩扫码走本地 CK 登录服务，成功后凭据自动写回；酷我 / 汽水 / YouTube 走模块登录页。登录后 VIP / 歌单可用。</p>';
+    +'<p class="hint">点平台图标打开登录界面。网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩扫码走本地 CK 登录服务，成功后凭据自动写回；酷我 / 汽水 / YouTube 走模块登录页；Spotify / 喜马拉雅粘贴 Cookie。登录后 VIP / 歌单可用。</p>';
   if(!plats.length&&!others.length)h+='<div class="empty">暂无需要登录的模块</div>';
   else{
     h+='<div class="plats">'

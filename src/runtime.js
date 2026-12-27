@@ -39,6 +39,18 @@ function jsonStore(file) {
   };
 }
 
+// Spotify 嵌入页：open.spotify.com 在部分家庭网络被拦（DNS 污染/SNI 重置，
+// 单次连接约 10 秒才失败，模块重试 3 次一行要等 30 秒+，客户端一直转圈）。
+// 运行时改走 embed.spotify.com 同路径（内容一致），单次 6 秒封顶，
+// 失败主机 5 分钟熔断快速失败，模块的重试不再反复等死连接。
+const hostFailUntil = new Map();
+function spotifyEmbedCandidates(url) {
+  if (!/(^|\.)spotify\.com$/.test(url.hostname) || !url.pathname.startsWith('/embed/')) return null;
+  const embed = new URL(url); embed.hostname = 'embed.spotify.com';
+  const open = new URL(url); open.hostname = 'open.spotify.com';
+  return [embed, open];
+}
+
 async function httpRequest(opts) {
   const method = String(opts.method || 'GET').toUpperCase();
   const url = new URL(opts.url);
@@ -60,17 +72,44 @@ async function httpRequest(opts) {
       headers['content-type'] ||= 'application/json';
     }
   }
-  const timeoutMs = Math.min(Number(opts.timeout) > 0 ? Number(opts.timeout) * (Number(opts.timeout) < 1000 ? 1000 : 1) : 30000, 120000);
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  let res;
-  try {
-    res = await fetch(url, {
-      method, headers, body,
-      redirect: opts.allow_redirects === false ? 'manual' : 'follow',
-      signal: ctrl.signal,
-    });
-  } finally { clearTimeout(timer); }
+  let timeoutMs = Math.min(Number(opts.timeout) > 0 ? Number(opts.timeout) * (Number(opts.timeout) < 1000 ? 1000 : 1) : 30000, 120000);
+  const spCandidates = spotifyEmbedCandidates(url);
+  if (spCandidates) {
+    timeoutMs = Math.min(timeoutMs, 6000);
+    // 面板粘贴的 Spotify Cookie（sp_dc）：拉嵌入页时带上
+    const ck = String(opts._spCookie || '').trim();
+    if (ck && !headers.cookie && !headers.Cookie) {
+      headers.cookie = /(^|;\s*)sp_dc=/.test(ck) ? ck : 'sp_dc=' + ck.replace(/^sp_dc=/, '');
+    }
+  }
+  const candidates = spCandidates || [url];
+  let res = null, lastErr = null;
+  // 带 sp_dc 拉失败时再无 Cookie 试一遍（Cookie 失效不该拖垮公开分区）
+  const headerSets = (spCandidates && headers.cookie)
+    ? [headers, Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'cookie'))]
+    : [headers];
+  outer: for (let hi = 0; hi < headerSets.length; hi++) { const hdrs = headerSets[hi];
+   for (const cand of candidates) {
+    if (spCandidates && (hostFailUntil.get(cand.hostname) || 0) > Date.now()) continue;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      res = await fetch(cand, {
+        method, headers: hdrs, body,
+        redirect: opts.allow_redirects === false ? 'manual' : 'follow',
+        signal: ctrl.signal,
+      });
+      break outer;
+    } catch (e) {
+      lastErr = e;
+      if (spCandidates) {
+        if (hi === headerSets.length - 1) hostFailUntil.set(cand.hostname, Date.now() + 5 * 60 * 1000);
+        console.error('[spotify-embed]', cand.hostname, 'fetch failed:', e.cause?.code || e.name || e.message);
+      }
+    } finally { clearTimeout(timer); }
+   }
+  }
+  if (!res) throw lastErr || new Error('spotify embed: all hosts in cooldown');
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > MAX_BODY) throw new Error('response too large');
   let data;
@@ -113,13 +152,15 @@ class RexModule {
     const log = level => (...args) => {
       if (logs.length < 200) logs.push({ level, msg: args.map(a => { try { return typeof a === 'string' ? a : JSON.stringify(a); } catch { return '[obj]'; } }).join(' ').slice(0, 500) });
     };
+    const self = this;
+    const withSpCookie = options => ({ ...(options || {}), _spCookie: self.globalParams?.sp_cookie || '' });
     const Widget = {
       http: {
-        get: (url, options = {}) => httpRequest({ ...options, url, method: 'GET' }),
-        post: (url, data, options = {}) => httpRequest({ ...options, url, data, method: 'POST' }),
-        put: (url, data, options = {}) => httpRequest({ ...options, url, data, method: 'PUT' }),
-        delete: (url, options = {}) => httpRequest({ ...options, url, method: 'DELETE' }),
-        request: options => httpRequest(options),
+        get: (url, options = {}) => httpRequest({ ...withSpCookie(options), url, method: 'GET' }),
+        post: (url, data, options = {}) => httpRequest({ ...withSpCookie(options), url, data, method: 'POST' }),
+        put: (url, data, options = {}) => httpRequest({ ...withSpCookie(options), url, data, method: 'PUT' }),
+        delete: (url, options = {}) => httpRequest({ ...withSpCookie(options), url, method: 'DELETE' }),
+        request: options => httpRequest(withSpCookie(options)),
       },
       storage: {
         get: k => storage.get(String(k)),

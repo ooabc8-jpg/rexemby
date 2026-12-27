@@ -1,5 +1,5 @@
 {
-  "version": "0.6.3",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.3/rexemby-v0.6.3.tgz",
-  "notes": "修复网易云扫码登录后「已登录」标识不显示：CK 服务返回的网易云 Cookie 形态（对象/JSON/裸值）统一解包后再存，判定兼容。"
+  "version": "0.6.4",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.4/rexemby-v0.6.4.tgz",
+  "notes": "修复 Spotify 三个分区一直加载：嵌入页改走 embed.spotify.com 备用域名、单次 6 秒封顶、失败熔断快速返回，热门专辑空行兜底卡；账号登录新增 Spotify 卡片（粘贴 sp_dc Cookie，已登录标识）。"
 }
