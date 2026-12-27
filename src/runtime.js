@@ -149,9 +149,15 @@ async function httpRequest(opts) {
 }
 
 class RexModule {
-  constructor(file, { dataDir, globalParams = {} } = {}) {
+  constructor(file, { dataDir, globalParams = {}, source = null, storageKey = null } = {}) {
     this.file = file;
-    this.source = fs.readFileSync(file, 'utf8');
+    // 授权加密包模式：解密服务下发的源码只进内存沙箱，不落盘、不回显、不打日志。
+    // REXENC 是 Rex 官方源码保护格式（加密模块只能在 Rex 内使用），这里明确拒绝，
+    // 不做破解式解密；作者授权的包走其解密服务下发（同短剧 FAKEMBY 模式）。
+    const src = source != null ? String(source) : fs.readFileSync(file, 'utf8');
+    if (/^\s*(?:\/\/\s*)?REXENC\b/i.test(src)) throw new Error('REXENC 加密模块只能在 Rex 内使用，RexEmby 不解密；请用作者授权的解密服务包或明文版');
+    this.source = src;
+    this._storageKey = storageKey;
     this.globalParams = globalParams;
     this.logs = [];
     this.lastInteractions = [];
@@ -160,7 +166,7 @@ class RexModule {
   }
 
   _load() {
-    const moduleKey = path.basename(this.file).replace(/\.js$/, '');
+    const moduleKey = String(this._storageKey || path.basename(this.file).replace(/\.js$/, '')).replace(/[^A-Za-z0-9._-]/g, '_');
     const storage = jsonStore(path.join(this._dataDir, 'storage', moduleKey + '.json'));
     this.storage = storage;
     const shared = jsonStore(path.join(this._dataDir, 'shared-cache.json'));
@@ -213,6 +219,7 @@ class RexModule {
     sandbox.globalThis = sandbox;
     this.ctx = vm.createContext(sandbox, { name: moduleKey });
     new vm.Script(this.source, { filename: this.file }).runInContext(this.ctx, { timeout: 10000 });
+    this.source = null; // 加载完即释放源码引用，内存里不留明文副本
     this.metadata = this.ctx.WidgetMetadata;
     if (!this.metadata || !this.metadata.id) throw new Error('module missing WidgetMetadata.id: ' + this.file);
     this.id = this.metadata.id;

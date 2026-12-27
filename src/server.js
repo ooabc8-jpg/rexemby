@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.5';
+const APP_VERSION = '0.7.6';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -22,7 +22,7 @@ fs.mkdirSync(COVERS_DIR, { recursive: true });
 
 // ---------- 配置 ----------
 const CONFIG_FILE = path.join(DATA, 'config.json');
-let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] } };
+let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] }, bundle: { md5Url: '', encUrl: '', decryptUrl: '', state: {} } };
 try { config = { ...config, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { /* first run */ }
 // 异步合并落盘：同步 writeFileSync+JSON.stringify 大对象会阻塞事件循环，
 // NAS 上浏览/预热时频繁触发会让 /panel、/System/Info/Public 一起超时。
@@ -95,6 +95,80 @@ const HUB_MODULES = {
   'com.rex.i275': '4edc317a-e92d-4581-b59c-79270bb2f3e7',
 };
 
+
+// ---------- 授权加密包（同短剧 FAKEMBY 模式） ----------
+// 短剧版的「加密源服务端解密」不是破解 Rex 的 REXENC：模块包由作者加密，
+// 作者的解密服务校验包 md5 后下发解密后的包 JSON，服务端只在沙箱内存运行，
+// 明文不落盘、不回显、不打日志。REXENC（河马听书/听友听书等）是 Rex 官方
+// 源码保护，官方说明加密模块只能在 Rex 内使用，RexEmby 不做破解式解密；
+// 这类模块要接入，需作者提供解密服务包或明文版，填到面板「加密包」即可。
+const bundleModuleIds = new Set();
+let bundleChecking = false;
+function bundleCfg() { config.bundle ||= { md5Url: '', encUrl: '', decryptUrl: '', state: {} }; config.bundle.state ||= {}; return config.bundle; }
+function bundleStatus() {
+  const b = bundleCfg();
+  return { md5Url: b.md5Url || '', encUrl: b.encUrl || '', decryptUrl: b.decryptUrl || '',
+    version: b.state.version || null, md5: b.state.md5 || null, updatedAt: b.state.updatedAt || null,
+    lastCheckAt: b.state.lastCheckAt || null, lastError: b.state.lastError || null,
+    modules: [...bundleModuleIds].filter(id => modules[id]).map(id => ({ id, title: modules[id].metadata.title, version: modules[id].metadata.version })) };
+}
+async function checkBundleUpdate() {
+  const b = bundleCfg();
+  if (!b.md5Url || !b.decryptUrl) return { skipped: 'not-configured' };
+  if (bundleChecking) return { skipped: 'checking' };
+  bundleChecking = true; b.state.lastCheckAt = Date.now();
+  try {
+    const mr = await fetch(b.md5Url, { signal: AbortSignal.timeout(30000) });
+    if (!mr.ok) throw new Error('拉包 md5 失败 HTTP ' + mr.status);
+    const remoteMd5 = (await mr.text()).trim().split(/\s+/)[0].toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(remoteMd5)) throw new Error('远端 md5 格式异常');
+    if (remoteMd5 === b.state.md5 && bundleModuleIds.size) { saveConfig(); return { upToDate: true, md5: remoteMd5 }; }
+    if (b.encUrl) {
+      const er = await fetch(b.encUrl, { signal: AbortSignal.timeout(60000) });
+      if (!er.ok) throw new Error('下载加密包失败 HTTP ' + er.status);
+      const enc = Buffer.from(await er.arrayBuffer());
+      if (crypto.createHash('md5').update(enc).digest('hex') !== remoteMd5) throw new Error('加密包 md5 校验不一致');
+    }
+    const dr = await fetch(b.decryptUrl.replace(/\/+$/, '') + '/decrypt', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ md5: remoteMd5 }), signal: AbortSignal.timeout(60000),
+    });
+    if (!dr.ok) throw new Error('解密服务返回 HTTP ' + dr.status);
+    const bundle = await dr.json();
+    if (!bundle || !Array.isArray(bundle.modules) || !bundle.modules.length) throw new Error('解密结果格式异常（无 modules）');
+    // 先全部在内存沙箱加载验证（源码不落盘），全过才切换，失败保留旧版
+    const loaded = new Map();
+    for (const m of bundle.modules) {
+      const file = String(m.file || 'bundle-module.js').replace(/[^A-Za-z0-9._-]/g, '_');
+      const source = String(m.source || '');
+      if (!source.includes('WidgetMetadata')) throw new Error(file + ' 不是明文模块源码（解密服务应下发包 JSON）');
+      const probeKey = file.replace(/\.js$/, '');
+      // 先探 metadata.id 拿配置，再正式加载（同一 storageKey）
+      const mod = new RexModule('bundle:' + file, { dataDir: DATA, globalParams: {}, source, storageKey: probeKey });
+      const id = mod.metadata.id;
+      if (MODULE_FILES[id] || config.customModules?.[id]) throw new Error('包内模块 id 与已有模块冲突: ' + id);
+      config.modules[id] ||= { enabled: true, globalParams: {} };
+      mod.setGlobalParams(config.modules[id].globalParams);
+      loaded.set(id, mod);
+    }
+    for (const id of [...bundleModuleIds]) if (!loaded.has(id)) { delete modules[id]; bundleModuleIds.delete(id); }
+    const audioLib = LIBRARIES.find(l => l.id === 'lib-audiobook');
+    for (const [id, mod] of loaded) {
+      modules[id] = mod; bundleModuleIds.add(id);
+      if (mod.metadata.contentType === 'audiobook' && audioLib && !audioLib.moduleIds.includes(id)) audioLib.moduleIds.push(id);
+      console.log('[bundle] module loaded', id, mod.metadata.version);
+    }
+    b.state = { md5: remoteMd5, version: bundle.version || null, updatedAt: Date.now(), lastCheckAt: b.state.lastCheckAt, lastError: null };
+    cache.clear(); saveConfig();
+    console.log('[bundle] 已更新到', b.state.version, [...loaded.keys()].join(','));
+    return { updated: true, version: b.state.version, modules: [...loaded.keys()] };
+  } catch (e) {
+    b.state.lastError = String(e && e.message || e).slice(0, 300); saveConfig();
+    console.error('[bundle] 更新失败，保留旧版:', b.state.lastError);
+    return { error: b.state.lastError };
+  } finally { bundleChecking = false; }
+}
+
 function moduleIcon(id) { const m = modules[id]?.metadata || {}; return String(m.icon || m.iconurl || m.iconUrl || '').trim(); }
 function musicEntries() {
   const mod = modules['xiaen.music'];
@@ -121,7 +195,12 @@ function allLibraries() {
     id: 'lib-custom-' + id, name: modules[id].metadata.title || id,
     collectionType: contentCollectionType(modules[id].metadata.contentType), moduleIds: [id], custom: true,
   }));
-  return [...LIBRARIES, ...combos, ...customs];
+  // 授权加密包模块：有声书类已并入 lib-audiobook（ABS 每平台一排），其余独立成库
+  const bundleLibs = [...bundleModuleIds].filter(id => modules[id] && modules[id].metadata.contentType !== 'audiobook').map(id => ({
+    id: 'lib-bundle-' + id, name: modules[id].metadata.title || id,
+    collectionType: contentCollectionType(modules[id].metadata.contentType), moduleIds: [id], bundle: true,
+  }));
+  return [...LIBRARIES, ...combos, ...customs, ...bundleLibs];
 }
 
 // ---------- 条目注册表（ID 稳定，落盘） ----------
@@ -3032,13 +3111,14 @@ async function panelApi(req, res, url, pathname) {
       cache: cacheInfo(),
       preload: { enabled: config.preloadNext !== false, triggered: preloadStats.triggered, hits: preloadStats.hits, last: preloadStats.last },
       moduleUpdate: config.moduleUpdate || { lastCheck: null, results: [] },
+      bundle: bundleStatus(),
       logs: reqLog.slice(-100).reverse(),
       resolveLog: resolveLog.slice().reverse(),
       users: config.users.map(u => ({ id: u.id, name: u.name })),
       login: loginState(),
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
-        custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id],
+        custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id], bundle: bundleModuleIds.has(id),
         actions: panelActions(id, mod),
         enabled: config.modules[id]?.enabled !== false,
         globalParams: panelGlobalParams(id, mod, false),
@@ -3273,9 +3353,24 @@ async function panelApi(req, res, url, pathname) {
     saveConfig();
     return sendJson(res, 200, { ok: true, moduleUpdate: config.moduleUpdate });
   }
+  if (pathname === '/api/panel/bundle' && req.method === 'POST') {
+    const body = await readBody(req);
+    const b = bundleCfg();
+    for (const k of ['md5Url', 'encUrl', 'decryptUrl']) {
+      if (body[k] !== undefined) {
+        const v = String(body[k] || '').trim();
+        if (v && !/^https?:\/\//.test(v)) return sendJson(res, 400, { error: k + ' 填 http(s):// 开头的地址' });
+        b[k] = v;
+      }
+    }
+    saveConfig();
+    const r = body.check ? await checkBundleUpdate() : { saved: true };
+    return sendJson(res, 200, { ok: !r.error, ...r, bundle: bundleStatus() });
+  }
   if (pathname === '/api/panel/module/import' && req.method === 'POST') {
     const body = await readBody(req);
     const source = String(body.source || '');
+    if (/^\s*(?:\/\/\s*)?REXENC\b/i.test(source)) return sendJson(res, 400, { error: '这是 REXENC 加密模块，只能在 Rex 内使用；RexEmby 不解密，请用作者授权的解密服务包（媒体库页「加密包」）或明文版' });
     if (!source.includes('WidgetMetadata')) return sendJson(res, 400, { error: '源码里没有 WidgetMetadata，不是 Rex 模块' });
     if (source.length > 5 * 1024 * 1024) return sendJson(res, 400, { error: '模块过大（>5MB）' });
     try { new vm.Script(source); } catch (e) { return sendJson(res, 400, { error: '语法错误: ' + e.message }); }
@@ -3305,7 +3400,7 @@ async function panelApi(req, res, url, pathname) {
   if (pathname === '/api/panel/module/delete' && req.method === 'POST') {
     const body = await readBody(req);
     const file = config.customModules?.[body.id];
-    if (!file) return sendJson(res, 400, { error: '只能删除导入的模块' });
+    if (!file) return sendJson(res, 400, { error: bundleModuleIds.has(body.id) ? '加密包模块由包更新管理，清空加密包配置后重启即移除' : '只能删除导入的模块' });
     delete config.customModules[body.id];
     delete modules[body.id];
     delete config.modules[body.id];
@@ -3690,6 +3785,15 @@ async function render(){
       +'<div class="kv"><span>上次检查</span><b>'+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</b></div>'
       +((mu.results||[]).length?mu.results.map(r=>'<div class="kv"><span>'+esc(r.id)+' '+esc(r.current)+(r.latest?' → '+esc(r.latest):'')+'</span><b>'+esc(r.status)+'</b></div>').join(''):'')
       +'<button class="act" onclick="checkModuleUpdate()">检查模块更新</button></div>';
+    const bd=S.bundle||{};
+    h+='<div class="card"><h3><span class="bar"></span>加密包（授权解密服务）</h3><p class="hint">同短剧 FAKEMBY 模式：作者加密的模块包由作者解密服务下发，服务端只在内存沙箱运行，明文不落盘。Rex 的 REXENC 加密模块只能在 Rex 内使用，这里接不了，需作者提供解密服务包或明文版。</p>'
+      +'<div class="kv"><span>包版本</span><b>'+esc(bd.version||'未接入')+'</b></div>'
+      +'<div class="kv"><span>包内模块</span><b>'+((bd.modules||[]).map(m=>esc(m.title)+' '+esc(m.version)).join('、')||'无')+'</b></div>'
+      +(bd.lastError?'<div class="kv"><span>上次错误</span><b>'+esc(bd.lastError)+'</b></div>':'')
+      +'<label class="fl">包 md5 地址</label><input id="bdmd5" type="text" value="'+esc(bd.md5Url||'')+'" placeholder="https://…/bundle.md5">'
+      +'<label class="fl">加密包地址（可选）</label><input id="bdenc" type="text" value="'+esc(bd.encUrl||'')+'" placeholder="https://…/bundle.enc">'
+      +'<label class="fl">解密服务地址</label><input id="bddec" type="text" value="'+esc(bd.decryptUrl||'')+'" placeholder="https://…（POST /decrypt）">'
+      +'<button class="act" onclick="saveBundle()">保存并检查更新</button></div>';
   }
   if(tab==='users'){
     h+='<div class="two"><div class="card"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点账号标签可填入用户名改密。</p>'
@@ -3778,6 +3882,7 @@ async function delCombo(id){if(!confirm('删除这个组合库？'))return;await
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
 async function cacheRefresh(){await api('/api/panel/cache/refresh','POST',{});alert('已开始刷新全部库');render()}
 async function setPreload(enabled){await api('/api/panel/preload','POST',{enabled});render()}
+async function saveBundle(){const r=await api('/api/panel/bundle','POST',{md5Url:document.getElementById('bdmd5').value.trim(),encUrl:document.getElementById('bdenc').value.trim(),decryptUrl:document.getElementById('bddec').value.trim(),check:true},90000);alert(r.error?'加密包更新失败，保留旧版：'+r.error:(r.skipped?'已保存（未填全 md5/解密服务地址）':'加密包已更新'));render()}
 async function checkModuleUpdate(){const r=await api('/api/panel/modules/check-update','POST',{});alert(r.error?'检查失败：'+r.error:'检查完成');render()}
 async function importModule(){const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value});alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+' v'+r.version);render()}
 async function delModule(id){if(!confirm('删除这个导入模块？'))return;const r=await api('/api/panel/module/delete','POST',{id});alert(r.error?'删除失败：'+r.error:'已删除');render()}
@@ -3791,4 +3896,7 @@ render();
 server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.();
   // ABS 书单后台预热：冷启动首进 personalized 不等各平台入口现拉（超时整排报错）
   setTimeout(async () => { for (const l of absLibs()) { try { await absCollect(l); } catch { /* ignore */ } } }, 5000).unref?.();
+  // 授权加密包：启动拉一次 + 每 6 小时检查（未配置时静默跳过）
+  setTimeout(() => checkBundleUpdate().catch(() => {}), 3000).unref?.();
+  setInterval(() => checkBundleUpdate().catch(() => {}), 6 * 3600 * 1000).unref?.();
 });

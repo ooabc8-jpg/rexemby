@@ -1,5 +1,5 @@
 {
-  "version": "0.7.5",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.5/rexemby-v0.7.5.tgz",
-  "notes": "猫耳FM 章节标题与时长补齐：集名不再只有数字，时长不再全是 10:00。"
+  "version": "0.7.6",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.6/rexemby-v0.7.6.tgz",
+  "notes": "授权加密包接入：作者解密服务下发、内存沙箱运行不落盘；REXENC 只能在 Rex 内使用。"
 }
