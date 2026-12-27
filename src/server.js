@@ -1237,9 +1237,19 @@ function subAlbum(rec, userId, songs) {
   const peoples = Array.isArray(raw.peoples) ? raw.peoples : [];
   const artist = clean(peoples[0]?.title || peoples[0]?.name || raw.singer || '') || '群星';
   const d = userData[userId]?.[rec.id] || {};
+  // 歌单类卡片 artistId 指向歌单本身：Rex 点歌手名走 getArtist，
+  // 服务端把歌单当 artist 返回（专辑区=同分区卡片，歌曲区=getTopSongs
+  // 返回歌单曲目），得到流派页那种顶部唱片+歌曲/专辑分区布局。
+  // 卡片本身点开仍是专辑页——页面类型由客户端按接口决定，专辑对象
+  // 没有字段能切换，硬改会让播放/收藏/队列 id 对不上。
+  const isPlaylistCard = raw.mediaType === 'playlist' || raw.mediaType === 'albumList' || /^spc:pl:/.test(String(rec.link || ''));
+  const genreName = clean(raw.genreTitle) || '';
   return {
     id: rec.id, name: clean(raw.title || raw.name) || '未命名', title: clean(raw.title || raw.name) || '未命名',
-    artist, artistId: artistIdOf(artist), coverArt: coverArtId(rec),
+    artist, artistId: isPlaylistCard ? rec.id : artistIdOf(artist), coverArt: coverArtId(rec),
+    displayArtist: artist, artists: [{ id: isPlaylistCard ? rec.id : artistIdOf(artist), name: artist }],
+    albumArtists: [{ id: isPlaylistCard ? rec.id : artistIdOf(artist), name: artist }],
+    genres: genreName ? [{ name: genreName }] : [], isCompilation: artist === '群星', explicitStatus: 'clean',
     songCount: songs ? songs.length : (rec.childCount ?? 0),
     duration: songs ? songs.reduce((a, x) => a + (x.duration || 0), 0) : 0,
     created: new Date(rec.at || Date.now()).toISOString(),
@@ -1526,9 +1536,14 @@ async function subsonicApi(req, res, url, pathname) {
           if (type === 'random') albums = shuffle(albums);
           else if (type === 'alphabeticalByName') albums.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
           else if (type === 'byYear') albums = albums.filter(a => a.year && a.year >= Number(q.get('fromYear') || 0) && a.year <= Number(q.get('toYear') || 9999));
-          
         }
-        return subJson(res, { albumList2: { album: albums.slice(0, size) } });
+        // 分区内排序按模块顺序：created 按位置递减，客户端按 newest 排也不乱
+        if (type !== 'random' && type !== 'alphabeticalByName' && type !== 'starred') {
+          const base = Date.now();
+          albums.forEach((a, i) => { a.created = new Date(base - i * 60000).toISOString(); });
+        }
+        const offset = Math.max(Number(q.get('offset') || 0), 0);
+        return subJson(res, { albumList2: { album: albums.slice(offset, offset + size) } });
       }
       case 'getRandomSongs': {
         const size = Math.min(Number(q.get('size') || 50), 100);
@@ -1561,9 +1576,39 @@ async function subsonicApi(req, res, url, pathname) {
       }
       case 'getArtist': {
         const id = q.get('id') || '';
+        // 歌单卡 artistId=歌单 id：把歌单当 artist，专辑区放同分区卡片
+        const rec = registry[id];
+        if (rec && !rec.entryId) {
+          const siblings = Object.values(registry)
+            .filter(r => r.id !== rec.id && r.parentId && r.parentId === rec.parentId && r.kind !== 'track' && !isSong(r.raw || {}))
+            .slice(0, 20).map(r => subAlbum(r, user.id));
+          const album = [subAlbum(rec, user.id), ...siblings];
+          return subJson(res, { artist: { id, name: clean(rec.raw?.title || rec.raw?.name) || '歌单', albumCount: album.length, coverArt: coverArtId(rec), album } });
+        }
         const albums = (await subAlbums(user.id, 160)).filter(a => a.artistId === id);
         if (!albums.length) return subErr(res, 70, 'Artist not found');
         return subJson(res, { artist: { id, name: albums[0].artist, albumCount: albums.length, coverArt: albums[0].coverArt, album: albums } });
+      }
+      case 'getSongsByGenre': {
+        // 流派页歌曲区：genre=分区名时展开该分区卡片曲目，否则按 genreTitle 过滤
+        const genre = q.get('genre') || '';
+        const count = Math.min(Number(q.get('count') || 50), 100);
+        let songs = [];
+        const lib = LIBRARIES[0];
+        const entry = libraryRootItems(lib, user.id).find(e => e.Name === genre);
+        if (entry) {
+          const items = await entryItems(registry[entry.Id], user.id, '', '');
+          songs = items.filter(i => i.Type === 'Audio').map(i => subSong(registry[i.Id], user.id));
+          for (const it of items.filter(i => i.Type !== 'Audio').slice(0, 6)) {
+            if (songs.length >= count) break;
+            try {
+              const tracks = await detailItems(registry[it.Id], user.id, '', '');
+              songs.push(...tracks.filter(t => t.Type === 'Audio').map(t => subSong(registry[t.Id], user.id)));
+            } catch { /* ignore */ }
+          }
+        }
+        if (!songs.length) songs = (await subSongsFromAlbums(user.id, 10, 150)).filter(s => (s.genre || '') === genre);
+        return subJson(res, { songsByGenre: { song: songs.slice(0, count) } });
       }
       case 'getArtistInfo2': return subJson(res, { artistInfo2: { biography: '', similarArtist: [] } });
       case 'getAlbumInfo2': return subJson(res, { albumInfo: { notes: '' } });
@@ -1717,6 +1762,13 @@ async function subsonicApi(req, res, url, pathname) {
         return subJson(res, {});
       }
       case 'getTopSongs': case 'getSimilarSongs2': case 'getSimilarSongs': {
+        // artist 页歌曲区：id 是歌单卡时返回歌单曲目（顺序不打乱）
+        const rec = registry[q.get('id') || ''];
+        if (method === 'getTopSongs' && rec && !rec.entryId) {
+          const items = await detailItems(rec, user.id, '', '');
+          const songs = items.filter(i => i.Type === 'Audio').map(i => subSong(registry[i.Id], user.id));
+          if (songs.length) return subJson(res, { topSongs: { song: songs.slice(0, Number(q.get('count') || 50)) } });
+        }
         const songs = shuffle(await subSongsFromAlbums(user.id, 4, 40)).slice(0, Number(q.get('count') || 20));
         return subJson(res, method === 'getTopSongs' ? { topSongs: { song: songs } } : { similarSongs2: { song: songs } });
       }

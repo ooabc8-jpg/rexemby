@@ -1,5 +1,5 @@
 {
   "version": "0.6.7",
   "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.7/rexemby-v0.6.7.tgz",
-  "notes": "修复 Spotify 周杰伦/Billie Eilish 首点为空：固定名单详情先走 iTunes/Deezer 兜底不再等模块拉嵌入页超时，双源并发竞速，列表出来后台预热曲目。"
+  "notes": "修复 Spotify 周杰伦/Billie 首点为空（兜底优先+双源竞速+预热）；补 getSongsByGenre 流派页歌曲区；歌单卡 artist 页歌曲/专辑分区；分区排序按模块顺序。"
 }
