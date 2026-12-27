@@ -42,7 +42,7 @@ services:
 ## 使用
 
 1. 打开面板 `http://服务器IP:8097/panel`，用面板密码登录。
-2. 在面板里给模块填 globalParams：各平台 Cookie（可选，登录后 VIP/歌单可用）、默认音质、LX 音源链接等；Cookie 只存本地 `data/config.json`（0600），面板不回显明文。
+2. 所有需要登录的都在面板「账号登录」页统一管理：扫码登录各平台（网易云/QQ/酷狗/咪咕/哔哩哔哩走本地 CK 登录服务，地址/Key 也在该页配置；酷我/汽水/YouTube 走模块登录页）、退出/同步登录状态、喜马拉雅等各模块 Cookie 粘贴/清除；默认音质、LX 音源链接等非登录参数在「模块管理」的模块参数里填。Cookie 只存本地 `data/config.json`（0600），面板不回显明文。
 3. 面板里创建/修改 Emby 账号（默认 `admin/admin`，务必改掉）。
 4. 客户端添加 Emby 服务器 `http://服务器IP:8097`，用 Emby 账号登录，即可看到音乐 / 有声书 / 播客三个库。
 
@@ -67,7 +67,7 @@ services:
 
 ## 模块沙箱
 
-模块在 `node:vm` 沙箱里运行，宿主提供 `Widget.http`（返回 `{data, statusCode, headers}`，非 2xx 抛错，与 Rex 语义一致）、`Widget.storage`、`Widget.sharedCache`、定时器、`crypto.subtle`；`Widget.openWebView/alert` 为空实现（扫码登录类功能服务端用不了，请在面板填 Cookie）；`Widget.html`（cheerio）暂不支持。沙箱内不暴露 `require/process/fs`。
+模块在 `node:vm` 沙箱里运行，宿主提供 `Widget.http`（返回 `{data, statusCode, headers}`，非 2xx 抛错，与 Rex 语义一致）、`Widget.storage`、`Widget.sharedCache`、定时器、`crypto.subtle`；`Widget.openWebView/alert` 为空实现（扫码登录走面板「账号登录」页的 CK 登录服务，也可粘贴 Cookie）；`Widget.html`（cheerio）暂不支持。沙箱内不暴露 `require/process/fs`。
 
 注意：`node:vm` 不是强安全边界。只跑自己信得过的模块；面板不要直接暴露公网，内网或 Tailscale 里用，公网请套 HTTPS 反向代理。
 
@@ -88,15 +88,15 @@ services:
 更新源地址在面板里可改，保存在 `data/config.json` 的 `updateManifestUrl`。默认预留 GitHub raw 形式：
 
 ```
-https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json
+https://raw.githubusercontent.com/用户名/rexemby/main/update.json
 ```
 
-以后项目放上 GitHub：把仓库根目录的 `update.json` 一起提交，面板里已填好 shanelIlIlI即可。清单格式（仓库根目录已附示例 `update.json`）：
+以后项目放上 GitHub：把仓库根目录的 `update.json` 一起提交，面板里把「用户名」换成自己的 GitHub 账号即可。清单格式（仓库根目录已附示例 `update.json`）：
 
 ```json
 {
   "version": "0.3.0",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.3.0/rexemby-v0.3.0.tgz",
+  "url": "https://github.com/用户名/rexemby/releases/download/v0.3.0/rexemby-v0.3.0.tgz",
   "notes": "这一版改了什么，面板里会显示"
 }
 ```

@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.5.8';
+const APP_VERSION = '0.5.9';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1960,7 +1960,7 @@ async function checkForUpdate(manifestUrl) {
 // 默认 http://127.0.0.1:3900）：POST /api/{p}/start 取码 -> 面板弹窗出二维码 ->
 // GET /api/{p}/poll 轮询（qq 用 session 参数，其余 key），成功 Cookie 写模块
 // storage 对应键（哔哩哔哩模块只读 bl_cookie 参数，写参数）。访问 key 在
-// data/config.json 配置（面板 xn·Music 参数区填），代码默认值留空、绝不硬编码；
+// data/config.json 配置（面板「账号登录」页填），代码默认值留空、绝不硬编码；
 // key/Cookie 不进日志、不回显给面板。Spotify 无扫码。网易云短信登录保留作备选。
 const CK_LOGIN_DEFAULT_URL = 'http://127.0.0.1:3900';
 const QR_PLATFORMS = {
@@ -2022,10 +2022,10 @@ function describeFetchError(e) {
 }
 async function ckLoginFetch(platform, action, params, opts = {}) {
   const key = ckLoginKey();
-  if (!key) throw new Error('还没配置 CK 登录服务 Key：请在 xn·Music 模块参数里填「CK 登录服务地址 / Key」保存后再扫码，或在模块参数里粘贴 Cookie 登录');
+  if (!key) throw new Error('还没配置 CK 登录服务 Key：请在「账号登录」页填「CK 登录服务地址 / Key」保存后再扫码，或在「账号登录」页粘贴 Cookie 登录');
   let url;
   try { url = new URL(ckLoginBase() + '/api/' + platform + '/' + action); }
-  catch { throw new Error('CK 登录服务地址格式不对：请在 xn·Music 模块参数里检查「CK 登录服务地址」（默认 ' + CK_LOGIN_DEFAULT_URL + '），或粘贴 Cookie 登录'); }
+  catch { throw new Error('CK 登录服务地址格式不对：请在「账号登录」页检查「CK 登录服务地址」（默认 ' + CK_LOGIN_DEFAULT_URL + '），或粘贴 Cookie 登录'); }
   for (const [k, v] of Object.entries(params || {})) url.searchParams.set(k, v);
   url.searchParams.set('k', key);
   let res;
@@ -2034,12 +2034,12 @@ async function ckLoginFetch(platform, action, params, opts = {}) {
   } catch (e) {
     const d = describeFetchError(e);
     console.log('[ck-login] CK 登录服务请求失败', platform, action, ':', ckScrub(d.detail));
-    throw new Error('连不上 CK 登录服务（' + url.host + '）：' + d.kind + '。请确认 CK 服务已启动，并在 xn·Music 模块参数里检查「CK 登录服务地址 / Key」，或粘贴 Cookie 登录');
+    throw new Error('连不上 CK 登录服务（' + url.host + '）：' + d.kind + '。请确认 CK 服务已启动，并在「账号登录」页检查「CK 登录服务地址 / Key」，或粘贴 Cookie 登录');
   }
   const text = await res.text().catch(() => '');
   let json = null;
   try { json = JSON.parse(text); } catch { /* 非 JSON 下面统一报错 */ }
-  if (res.status === 401 || res.status === 403) throw new Error('CK 登录服务拒绝访问（HTTP ' + res.status + '），Key 可能不对：请在 xn·Music 模块参数里检查「CK 登录服务 Key」，或粘贴 Cookie 登录');
+  if (res.status === 401 || res.status === 403) throw new Error('CK 登录服务拒绝访问（HTTP ' + res.status + '），Key 可能不对：请在「账号登录」页检查「CK 登录服务 Key」，或粘贴 Cookie 登录');
   if (!res.ok) throw new Error('CK 登录服务返回异常（HTTP ' + res.status + (json && (json.error || json.message) ? '：' + ckScrub(json.error || json.message) : '') + '），请稍后再试，或粘贴 Cookie 登录');
   if (!json || typeof json !== 'object') throw new Error('CK 登录服务返回异常（非 JSON），请确认「CK 登录服务地址」填对了，或粘贴 Cookie 登录');
   return json;
@@ -2098,14 +2098,63 @@ async function qrLoginStatus(session) {
   }
   return { state: 'pending', message: '等待确认中…' };
 }
-// 面板模块操作按钮：模块 globalActions + 面板专属哔哩哔哩扫码（模块本身无此按钮）
+// 面板按钮/参数分区：所有模块的登录/退出/同步登录状态与 Cookie/令牌类参数
+// 统一放独立「账号登录」页（xn·Music 各平台、喜马拉雅 Cookie、导入模块同理），
+// 模块参数里只留非登录项；哔哩哔哩扫码/退出是面板专属按钮（模块本身无此
+// globalActions，退出=清 bl_cookie 参数）。
+const LOGIN_ACTION_RE = /^(login|logout)-|^sync-login-state$/;
+const QR_LOGIN_BY_ACTION = { 'login-wy': 'wy', 'login-tx': 'qq', 'login-kg': 'kg', 'login-mg': 'mg' };
+function isLoginAction(a) {
+  return LOGIN_ACTION_RE.test(a.id || '') || /登录|退出.*登录/.test(a.title || '') || /login|logout/i.test(a.functionName || '');
+}
+function isLoginParam(p) {
+  return /cookie|token|password|passwd|secret|credential|session|auth|login|account|(^|_)user(name)?(_|$)/i.test(p.name || '')
+    || /cookie|登录|账号|用户名|密码|令牌|凭证/i.test(p.title || '');
+}
 function panelActions(id, mod) {
-  const acts = (mod.metadata.globalActions || []).map(a => ({ id: a.id, title: a.title, functionName: a.functionName, qrLogin: id === 'xiaen.music' ? ({ 'login-wy': 'wy', 'login-tx': 'qq', 'login-kg': 'kg', 'login-mg': 'mg' }[a.id] || '') : '' }));
+  return (mod.metadata.globalActions || [])
+    .filter(a => !isLoginAction(a))
+    .map(a => ({ id: a.id, title: a.title, functionName: a.functionName, qrLogin: '' }));
+}
+function loginPanelActions(id, mod) {
+  const acts = (mod.metadata.globalActions || [])
+    .filter(a => isLoginAction(a))
+    .map(a => ({ id: a.id, title: a.title, functionName: a.functionName, qrLogin: id === 'xiaen.music' ? (QR_LOGIN_BY_ACTION[a.id] || '') : '' }));
   if (id === 'xiaen.music') {
-    const i = acts.findIndex(a => a.id === 'login-mg');
-    acts.splice(i >= 0 ? i + 1 : acts.length, 0, { id: 'login-bili', title: '登录哔哩哔哩', functionName: '', qrLogin: 'bili' });
+    const i = acts.findIndex(a => a.id === 'logout-mg');
+    acts.splice(i >= 0 ? i + 1 : acts.length, 0,
+      { id: 'login-bili', title: '登录哔哩哔哩', functionName: '', qrLogin: 'bili' },
+      { id: 'logout-bili', title: '退出哔哩哔哩登录', functionName: '', qrLogin: '' });
   }
   return acts;
+}
+// 登录相关参数（*_cookie 等）移到「账号登录」页粘贴；模块参数里不再出现，
+// 保存模块参数也不会覆盖它们（服务端合并写入，空敏感项不改）。
+function panelGlobalParams(id, mod, loginOnly) {
+  return (mod.metadata.globalParams || [])
+    .filter(p => isLoginParam(p) === !!loginOnly)
+    .map(p => ({
+      name: p.name, title: p.title, type: p.type, description: p.description || '',
+      enumOptions: p.enumOptions || null,
+      sensitive: /cookie|token|password|secret/i.test(p.name),
+      hasValue: !!(config.modules[id]?.globalParams?.[p.name]),
+      value: /cookie|token|password|secret/i.test(p.name) ? '' : (config.modules[id]?.globalParams?.[p.name] ?? p.value ?? ''),
+    }));
+}
+function loginState() {
+  const mods = Object.entries(modules).map(([id, mod]) => ({
+    moduleId: id, title: mod.metadata.title || id,
+    actions: loginPanelActions(id, mod),
+    cookieParams: panelGlobalParams(id, mod, true),
+  })).filter(m => m.actions.length || m.cookieParams.length);
+  const music = mods.find(m => m.moduleId === 'xiaen.music');
+  return {
+    moduleId: 'xiaen.music', available: !!modules['xiaen.music'],
+    title: music ? music.title : '',
+    actions: music ? music.actions : [],
+    cookieParams: music ? music.cookieParams : [],
+    modules: mods,
+  };
 }
 // 网易云短信验证码登录（扫码被风控时的替代）：发码 -> 验证码登录，Cookie 写 ncm:loginCookie。
 async function neteaseSmsSend(phone) {
@@ -2160,7 +2209,7 @@ function moduleKv(req, res, url) {
   }
   cache.clear();
   console.log('[module-kv]', rec.moduleId, '写入键:', keys.join(',') || '(无)');
-  if (!keys.length) return html('没有收到凭据', '登录页没有带回凭据。请回面板点「同步登录状态」确认，或在模块参数里粘贴 Cookie 登录。');
+  if (!keys.length) return html('没有收到凭据', '登录页没有带回凭据。请回面板点「同步登录状态」确认，或在「账号登录」页粘贴 Cookie 登录。');
   return html('登录成功', '凭据已写入 RexEmby。可以关闭此页，回面板点「同步登录状态」确认。');
 }
 
@@ -2201,18 +2250,13 @@ async function panelApi(req, res, url, pathname) {
       logs: reqLog.slice(-100).reverse(),
       resolveLog: resolveLog.slice().reverse(),
       users: config.users.map(u => ({ id: u.id, name: u.name })),
+      login: loginState(),
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
         custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id],
         actions: panelActions(id, mod),
         enabled: config.modules[id]?.enabled !== false,
-        globalParams: (mod.metadata.globalParams || []).map(p => ({
-          name: p.name, title: p.title, type: p.type, description: p.description || '',
-          enumOptions: p.enumOptions || null,
-          sensitive: /cookie|token|password|secret/i.test(p.name),
-          hasValue: !!(config.modules[id]?.globalParams?.[p.name]),
-          value: /cookie|token|password|secret/i.test(p.name) ? '' : (config.modules[id]?.globalParams?.[p.name] ?? p.value ?? ''),
-        })),
+        globalParams: panelGlobalParams(id, mod, false),
       })),
     });
   }
@@ -2221,11 +2265,12 @@ async function panelApi(req, res, url, pathname) {
     const cfg = config.modules[body.id];
     if (!cfg || !modules[body.id]) return sendJson(res, 404, { error: 'module not found' });
     if (typeof body.enabled === 'boolean') cfg.enabled = body.enabled;
-    if (body.globalParams) {
-      for (const [k, v] of Object.entries(body.globalParams)) {
+    if (body.globalParams || body.clearParams) {
+      for (const [k, v] of Object.entries(body.globalParams || {})) {
         if (v === '' && /cookie|token|password|secret/i.test(k)) continue; // 空=不改敏感项
         cfg.globalParams[k] = v;
       }
+      for (const k of body.clearParams || []) cfg.globalParams[k] = ''; // 账号登录页「清除」显式清 Cookie
       modules[body.id].setGlobalParams(cfg.globalParams);
       cache.clear();
     }
@@ -2272,6 +2317,13 @@ async function panelApi(req, res, url, pathname) {
     const body = await readBody(req);
     const mod = modules[body.id];
     if (!mod) return sendJson(res, 404, { error: 'module not found' });
+    if (body.id === 'xiaen.music' && body.actionId === 'logout-bili') {
+      const cfg = config.modules[body.id] ||= { enabled: true, globalParams: {} };
+      const had = !!cfg.globalParams.bl_cookie;
+      cfg.globalParams.bl_cookie = '';
+      mod.setGlobalParams(cfg.globalParams); saveConfig(); cache.clear();
+      return sendJson(res, 200, { ok: true, message: had ? '已退出哔哩哔哩登录' : '哔哩哔哩未登录（无 Cookie）', openUrl: null, note: '' });
+    }
     const action = (mod.metadata.globalActions || []).find(a => a.id === body.actionId);
     if (!action) return sendJson(res, 404, { error: 'action not found' });
     try {
@@ -2296,7 +2348,7 @@ async function panelApi(req, res, url, pathname) {
           if (!u.searchParams.has('callback')) u.searchParams.set('callback', callback);
           openUrl = u.toString();
         } catch { openUrl = web.url; }
-        note = '已打开登录页：这类登录页只认 Rex 的回调，在面板打开可能无法把凭据写回 RexEmby；若没跳回，请在模块参数里粘贴 Cookie 登录（网易云/QQ/酷狗/咪咕请用面板扫码，网易云也可短信登录）。';
+        note = '已打开登录页：这类登录页只认 Rex 的回调，在面板打开可能无法把凭据写回 RexEmby；若没跳回，请在「账号登录」页粘贴 Cookie 登录（网易云/QQ/酷狗/咪咕/哔哩哔哩请用面板扫码，网易云也可短信登录）。';
       }
       const alerts = interactions.filter(i => i.type === 'alert').map(i => i.message || i.title || '').filter(Boolean);
       const message = (result && typeof result === 'object' && result.message) || (typeof result === 'string' ? result : '') || alerts.join('\n') || '已执行';
@@ -2632,12 +2684,13 @@ const fmtUp=s=>s<3600?Math.floor(s/60)+' 分钟':s<86400?(s/3600).toFixed(1)+' �
 const ICONS={
 overview:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>',
 modules:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>',
+login:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="15" r="4.5"/><path d="M11.2 11.8L20 3"/><path d="M16.5 6.5l3 3"/></svg>',
 users:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>',
 logs:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>',
 diag:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
 library:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
 update:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>'};
-const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块与填写参数'],['library','媒体库','组合建库、缓存与预加载'],['users','账号','面板密码与播放账号'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级'],['logs','日志','最近 100 条请求']];
+const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块与填写参数'],['login','账号登录','扫码登录、退出与 CK 服务配置'],['library','媒体库','组合建库、缓存与预加载'],['users','账号','面板密码与播放账号'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级'],['logs','日志','最近 100 条请求']];
 const PLAY='<svg width="46%" height="46%" viewBox="0 0 24 24" fill="#fff"><path d="M8 5.5v13l11-6.5z"/></svg>';
 const GRADS=['linear-gradient(135deg,#7c5cff,#3b82f6)','linear-gradient(135deg,#ec4899,#8b5cf6)','linear-gradient(135deg,#06b6d4,#3b82f6)','linear-gradient(135deg,#f59e0b,#ef4444)','linear-gradient(135deg,#10b981,#06b6d4)','linear-gradient(135deg,#8b5cf6,#ec4899)'];
 function stat(ic,grad,val,label){return '<div class="stat"><div class="ic" style="background:'+grad+'">'+ic+'</div><b>'+val+'</b><span>'+label+'</span></div>'}
@@ -2694,7 +2747,7 @@ async function render(){
         }
         if(!mod.globalParams.length)c+='<p class="hint" style="margin:6px 0">无参数</p>';
         if((mod.actions||[]).length){c+='<label class="fl" style="margin-top:14px">模块操作</label>'+mod.actions.map(a=>'<button type="button" class="act" style="width:100%;margin-top:8px;background:#eef0ff;color:#4f46e5;box-shadow:none" onclick="runAction(\\''+mod.id+'\\',\\''+a.id+'\\')">'+esc(a.title)+'</button>').join('');}
-        if(mod.id==='xiaen.music'){const ov=S.overview||{};c+='<label class="fl" style="margin-top:14px">CK 登录服务地址</label><input id="ckloginurl" type="text" value="'+esc(ov.ckLoginUrl||'http://127.0.0.1:3900')+'" placeholder="http://127.0.0.1:3900"><label class="fl">CK 登录服务 Key'+(ov.ckLoginKeySet?' · 已设置，留空不改':' · 未设置')+'</label><input id="ckloginkey" type="password" value="" placeholder="'+(ov.ckLoginKeySet?'••••••（已设置）':'填 CK 服务的访问 Key')+'"><p class="hint" style="margin:6px 0">网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩扫码走本地 CK 登录服务（与 RexEmby 同机，默认 3900 端口）。没填 Key 或连不上时扫码会提示，也可直接在上方参数里粘贴 Cookie 登录；网易云还可短信登录。</p><button type="button" class="ghost" style="width:100%" onclick="saveCkLogin()">保存 CK 登录配置</button>';}
+        if(((S.login||{}).modules||[]).some(m=>m.moduleId===mod.id))c+='<p class="hint" style="margin:10px 0 0">本模块的账号登录 / Cookie 在「账号登录」页统一管理。</p>';
         c+='<button class="act" style="width:100%;margin-top:14px" onclick="saveModule(\\''+mod.id+'\\')">保存</button></div>';
       }
       c+='<div style="flex:1"></div>'
@@ -2705,6 +2758,50 @@ async function render(){
       +'<label class="fl">文件名（可选）</label><input id="impname" type="text" placeholder="my-module.js">'
       +'<label class="fl">模块源码</label><textarea id="impsrc" rows="8" placeholder="粘贴模块源码…"></textarea>'
       +'<button class="act" onclick="importModule()">导入模块</button></div>';
+  }
+  if(tab==='login'){
+    const L=S.login||{},ov=S.overview||{},lmods=L.modules||[];
+    const music=lmods.find(m=>m.moduleId==='xiaen.music')||{actions:L.actions||[],cookieParams:L.cookieParams||[]};
+    const acts=music.actions||[];
+    const find=id=>acts.find(a=>a.id===id);
+    const actBtn=a=>a?'<button type="button" class="act" style="width:100%;margin:8px 0 0" onclick="runAction(\\'xiaen.music\\',\\''+a.id+'\\')">'+esc(a.title)+'</button>':'';
+    const cookieFields=(mid,params)=>(params||[]).map(p=>'<label class="fl">'+esc(p.title)+' <span class="mono">'+esc(p.name)+'</span>'+(p.hasValue?' · 已设置，留空不改':'')+(p.description?' <button type="button" class="qbtn" aria-expanded="false" title="说明" onclick="toggleDesc(this)">?</button>':'')+'</label>'
+      +'<input id="gp-'+mid+'-'+p.name+'" type="password" value="" placeholder="'+(p.hasValue?'••••••（已设置）':'')+'">'
+      +(p.description?'<small class="d">'+esc(p.description)+'</small>':'')
+      +(p.hasValue?'<button type="button" class="danger" style="margin-top:8px" onclick="clearLoginParam(\\''+mid+'\\',\\''+p.name+'\\')">清除已保存的 Cookie</button>':'')).join('');
+    if(!L.available&&!lmods.length){
+      h+='<div class="card"><h3><span class="bar"></span>平台账号</h3><p class="hint">暂无需要登录的模块；请先在「模块管理」确认模块存在。</p></div>';
+    }else{
+      if(L.available){
+        const plats=[['网易云音乐','login-wy','logout-wy','扫码登录 · 可短信'],['QQ 音乐','login-tx','logout-tx','扫码登录'],['酷狗音乐','login-kg','logout-kg','扫码登录'],['咪咕音乐','login-mg','logout-mg','扫码登录'],['哔哩哔哩','login-bili','logout-bili','扫码登录'],['酷我音乐','login-kw','logout-kw','短信登录'],['汽水音乐','login-qs','logout-qs','模块登录页'],['YouTube Music','login-yt','logout-yt','模块登录页']];
+        h+='<div class="card"><h3><span class="bar"></span>平台账号</h3><p class="hint">网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩扫码走本地 CK 登录服务，成功后凭据自动写回服务端；酷我 / 汽水 / YouTube 走模块登录页。登录后 VIP / 歌单可用。</p><div class="mods">'
+          +plats.filter(p=>find(p[1])||find(p[2])).map(p=>'<div class="mod"><div class="modhead"><div class="tt"><b>'+esc(p[0])+'</b><span>'+esc(p[3])+'</span></div></div>'
+            +actBtn(find(p[1]))
+            +(find(p[2])?'<button type="button" class="ghost" style="width:100%;margin:8px 0 0" onclick="runAction(\\'xiaen.music\\',\\''+p[2]+'\\')">'+esc(find(p[2]).title)+'</button>':'')
+            +'</div>').join('')
+          +'</div>'
+          +(find('sync-login-state')?'<button type="button" class="act" style="width:100%" onclick="runAction(\\'xiaen.music\\',\\'sync-login-state\\')">同步登录状态</button>':'')
+          +'</div>';
+        if((music.cookieParams||[]).length){
+          h+='<div class="card"><h3><span class="bar"></span>粘贴 Cookie 登录</h3><p class="hint">扫码不方便时粘贴各平台 Cookie 登录；已设置的留空不改，面板不回显明文。</p>'
+            +cookieFields('xiaen.music',music.cookieParams)
+            +'<button type="button" class="act" onclick="saveLoginCookies(\\'xiaen.music\\')">保存 Cookie</button></div>';
+        }
+      }else{
+        h+='<div class="card"><h3><span class="bar"></span>平台账号</h3><p class="hint">xn·Music 模块未加载，音乐平台登录不可用；请先在「模块管理」确认模块存在。</p></div>';
+      }
+      for(const lm of lmods.filter(m=>m.moduleId!=='xiaen.music')){
+        h+='<div class="card"><h3><span class="bar"></span>'+esc(lm.title)+' 账号</h3><p class="hint">本模块的登录 / Cookie 在这里统一管理；已设置的留空不改，面板不回显明文。</p>'
+          +(lm.actions||[]).map(a=>'<button type="button" class="'+(/logout|退出/.test(a.id+a.title)?'ghost':'act')+'" style="margin:8px 10px 0 0" onclick="runAction(\\''+lm.moduleId+'\\',\\''+a.id+'\\')">'+esc(a.title)+'</button>').join('')
+          +cookieFields(lm.moduleId,lm.cookieParams)
+          +((lm.cookieParams||[]).length?'<button type="button" class="act" onclick="saveLoginCookies(\\''+lm.moduleId+'\\')">保存 Cookie</button>':'')
+          +'</div>';
+      }
+    }
+    h+='<div class="card"><h3><span class="bar"></span>CK 登录服务</h3><p class="hint">扫码取码走本地 CK 登录服务（与 RexEmby 同机，默认 3900 端口）。没填 Key 或连不上时扫码会提示，也可粘贴 Cookie 登录。</p>'
+      +'<label class="fl">CK 登录服务地址</label><input id="ckloginurl" type="text" value="'+esc(ov.ckLoginUrl||'http://127.0.0.1:3900')+'" placeholder="http://127.0.0.1:3900">'
+      +'<label class="fl">CK 登录服务 Key'+(ov.ckLoginKeySet?' · 已设置，留空不改':' · 未设置')+'</label><input id="ckloginkey" type="password" value="" placeholder="'+(ov.ckLoginKeySet?'••••••（已设置）':'填 CK 服务的访问 Key')+'">'
+      +'<button type="button" class="act" onclick="saveCkLogin()">保存 CK 登录配置</button></div>';
   }
   if(tab==='library'){
     const c=S.cache||{cats:{}},cats=c.cats||{};
@@ -2796,8 +2893,10 @@ async function saveUser(){await api('/api/panel/user','POST',{name:document.getE
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
+async function saveLoginCookies(mid){const lm=(((S.login||{}).modules||[]).find(m=>m.moduleId===mid))||{};const gp={};for(const p of lm.cookieParams||[]){const el=document.getElementById('gp-'+mid+'-'+p.name);gp[p.name]=el?el.value:''}try{const r=await api('/api/panel/module','POST',{id:mid,globalParams:gp});if(r.error)return alert('保存失败：'+r.error);alert('已保存');render()}catch(e){alert('保存失败：'+e.message)}}
+async function clearLoginParam(mid,name){if(!confirm('清除已保存的 '+name+'？清除后该平台恢复未登录。'))return;try{const r=await api('/api/panel/module','POST',{id:mid,clearParams:[name]});if(r.error)return alert('清除失败：'+r.error);alert('已清除');render()}catch(e){alert('清除失败：'+e.message)}}
 async function saveCkLogin(){try{const r=await api('/api/panel/ck-login','POST',{url:document.getElementById('ckloginurl').value.trim(),key:document.getElementById('ckloginkey').value.trim()});if(r.error)return alert('保存失败：'+r.error);document.getElementById('ckloginkey').value='';alert('已保存，再点扫码登录试试')}catch(e){alert('保存失败：'+e.message)}}
-async function runAction(id,actionId){const mod=S.modules.find(m=>m.id===id);const act=mod&&(mod.actions||[]).find(a=>a.id===actionId);if(act&&act.qrLogin)return openQrLogin(id,act.qrLogin,act.title);try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\\n\\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
+async function runAction(id,actionId){const mod=S.modules.find(m=>m.id===id);const pool=(mod&&mod.actions||[]).concat((((S.login||{}).modules||[]).find(m=>m.moduleId===id)||{}).actions||[]);const act=pool.find(a=>a.id===actionId);if(act&&act.qrLogin)return openQrLogin(id,act.qrLogin,act.title);try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\\n\\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
 let qrTimer=null;
 function closeQr(){if(qrTimer)clearInterval(qrTimer);qrTimer=null;const el=document.getElementById('qrmask');if(el)el.remove()}
 async function openQrLogin(id,platform,title){closeQr();const mask=document.createElement('div');mask.id='qrmask';mask.className='qrmask';
