@@ -16,8 +16,8 @@ aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px
 .logo b{font-size:19px;letter-spacing:.3px;display:block;line-height:1.15}
 .logo span{font-size:12px;color:var(--mut)}
 .navbtn{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:none;border:0;color:var(--mut);font-size:15px;padding:12px 14px;border-radius:13px;cursor:pointer;transition:.18s}
-.navbtn svg{width:22px;height:22px;flex:0 0 22px}
-.navbtn:hover{background:var(--panel2);color:#007AFF}
+.navbtn svg{flex:0 0 20px}
+.navbtn:hover{background:var(--panel2);color:var(--txt)}
 .morenav{display:none}
 .navbtn{position:relative}.reddot{position:absolute;top:8px;right:12px;width:9px;height:9px;border-radius:50%;background:#f43f5e;box-shadow:0 0 0 2px #fff;z-index:1}.inlinedot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#f43f5e;margin-left:7px;vertical-align:2px}
 .navbtn.on{background:#EEEEF5;color:#007AFF}
@@ -121,12 +121,12 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
   .layout{flex-direction:column}
   aside{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));top:auto;width:auto;height:auto;z-index:40;display:grid;grid-template-columns:repeat(5,1fr);align-items:stretch;padding:7px;overflow:hidden;gap:2px;background:rgba(255,255,255,.92);backdrop-filter:blur(20px) saturate(1.4);-webkit-backdrop-filter:blur(20px) saturate(1.4);border:1px solid rgba(228,230,240,.9);border-radius:24px;box-shadow:0 18px 44px rgba(28,30,60,.20)}
   .logo{display:none}
-  .navbtn{width:100%;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 1px 7px;font-size:10.5px;line-height:1.15;white-space:nowrap;border-radius:17px;text-align:center}
-  .navbtn svg{display:block;width:25px;height:25px;flex:0 0 25px}
+  .navbtn{width:100%;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:7px 1px 6px;font-size:10px;line-height:1.15;white-space:nowrap;border-radius:17px;text-align:center}
+  .navbtn svg{display:block;width:20px;height:20px;flex:0 0 20px}
   .navbtn.on{background:var(--grad);color:#fff;box-shadow:0 8px 18px rgba(0,122,255,.42)}
   .navbtn[data-tab=diag],.navbtn[data-tab=update],.navbtn[data-tab=logs]{display:none}
   .morenav{display:flex}
-  .reddot{top:2px;right:calc(50% - 19px)}
+  .reddot{top:3px;right:calc(50% - 17px)}
   .sidefoot{display:none}
   main{padding-bottom:112px}
   .topbar{padding:14px 18px}.topbar .sub{display:none}
@@ -283,15 +283,6 @@ logs:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="curren
 diag:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
 library:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
 update:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>'};
-const NAVICONS={
-overview:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><g fill="#fff"><rect x="11.4" y="4.9" width="1.2" height="2.3" rx=".6"/><rect x="11.4" y="4.9" width="1.2" height="2.3" rx=".6" transform="rotate(-45 12 12)"/><rect x="11.4" y="4.9" width="1.2" height="2.3" rx=".6" transform="rotate(45 12 12)"/><rect x="11.4" y="4.9" width="1.2" height="2.3" rx=".6" transform="rotate(-90 12 12)"/><rect x="11.4" y="4.9" width="1.2" height="2.3" rx=".6" transform="rotate(90 12 12)"/><path d="M12.9 13.6 16.9 8.4 13.7 12.9z"/></g><circle cx="12" cy="14.6" r="1.7" fill="#fff"/><circle cx="12" cy="14.6" r=".8"/></svg>',
-modules:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><defs><mask id="rxNavPuzzle"><rect width="24" height="24" fill="#fff"/><circle cx="10" cy="21.6" r="2.6" fill="#000"/></mask></defs><g mask="url(#rxNavPuzzle)"><rect x="3.4" y="9" width="13.2" height="12.2" rx="2.6"/><circle cx="10" cy="9" r="3.2"/><circle cx="16.6" cy="15.1" r="3.2"/><rect x="14.6" y="2.9" width="6.6" height="6.6" rx="1.9"/></g></svg>',
-library:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="2.6" width="10" height="2.3" rx="1.15"/><rect x="5.4" y="6" width="13.2" height="2.3" rx="1.15"/><rect x="3.4" y="9.6" width="17.2" height="11.6" rx="3.2"/><g fill="#fff"><path d="M13.4 11.9c1.9-.5 3.7.2 4.6 2-1.5-1.1-3-1.4-4.6-1z"/><rect x="13.4" y="11.9" width="1.9" height="5.6"/><ellipse cx="11.7" cy="18" rx="2.5" ry="1.9" transform="rotate(-14 11.7 18)"/></g></svg>',
-users:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><g fill="#fff"><circle cx="12" cy="9.7" r="3.3"/><path d="M5.7 19.3c.9-3.5 3.3-5.2 6.3-5.2s5.4 1.7 6.3 5.2c-1.9 1.2-4 1.9-6.3 1.9s-4.4-.7-6.3-1.9z"/></g></svg>',
-diag:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M5.8 12h3.4l1.7-4 2.7 7.4 1.8-3.4h2.8" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-update:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M16.9 9.2A5.4 5.4 0 1 0 17.4 14" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M17.6 5.4v4.2h-4.2z" fill="#fff"/></svg>',
-logs:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3.4" y="3.4" width="17.2" height="17.2" rx="4.4"/><g fill="#fff"><circle cx="7.6" cy="8.2" r="1.3"/><rect x="10.4" y="7.3" width="6.4" height="1.8" rx=".9"/><circle cx="7.6" cy="12" r="1.3"/><rect x="10.4" y="11.1" width="6.4" height="1.8" rx=".9"/><circle cx="7.6" cy="15.8" r="1.3"/><rect x="10.4" y="14.9" width="6.4" height="1.8" rx=".9"/></g></svg>',
-more:'<svg width="25" height="25" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><g fill="#fff"><circle cx="7.4" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="16.6" cy="12" r="1.7"/></g></svg>'};
 const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块、参数与账号登录'],['library','媒体库','组合建库、缓存与预加载'],['users','账号','面板密码与播放账号'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级'],['logs','日志','最近 100 条请求']];
 const PLAY='<svg width="46%" height="46%" viewBox="0 0 24 24" fill="#fff"><path d="M8 5.5v13l11-6.5z"/></svg>';
 const GRADS=['linear-gradient(135deg,#007AFF,#3b82f6)','linear-gradient(135deg,#ec4899,#8b5cf6)','linear-gradient(135deg,#06b6d4,#3b82f6)','linear-gradient(135deg,#f59e0b,#ef4444)','linear-gradient(135deg,#10b981,#06b6d4)','linear-gradient(135deg,#8b5cf6,#ec4899)'];
@@ -409,8 +400,8 @@ async function render(){
   const o=S.overview,cur=TABS.find(t=>t[0]===tab)||['more','更多','播放诊断、在线更新与日志'];
   let h='<div class="layout"><aside>'
     +'<div class="logo"><div><b>RexEmby</b><span>音乐 · 有声书 · 播客</span></div></div>'
-    +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" data-tab="'+t[0]+'" onclick="tab=\\''+t[0]+'\\';render()">'+(NAVICONS[t[0]]||ICONS[t[0]])+t[1]+(t[0]==='update'&&hasUpd()?'<i class="reddot"></i>':'')+'</button>').join('')
-    +'<button class="navbtn morenav'+(['more','diag','update','logs'].includes(tab)?' on':'')+'" onclick="openMore()">'+NAVICONS.more+'更多'+(hasUpd()?'<i class="reddot"></i>':'')+'</button>'
+    +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" data-tab="'+t[0]+'" onclick="tab=\\''+t[0]+'\\';render()">'+ICONS[t[0]]+t[1]+(t[0]==='update'&&hasUpd()?'<i class="reddot"></i>':'')+'</button>').join('')
+    +'<button class="navbtn morenav'+(['more','diag','update','logs'].includes(tab)?' on':'')+'" onclick="openMore()"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>更多'+(hasUpd()?'<i class="reddot"></i>':'')+'</button>'
     +'<div class="sidefoot"><span class="dot"></span>服务运行中<br>版本 v'+esc(o.version||'?')+' · 已运行 '+fmtUp(o.uptimeSec)+'</div></aside>';
   h+='<div class="content"><div class="topbar"><div><h2>'+cur[1]+'</h2></div><span class="sub">'+cur[2]+'</span><div class="sp"></div>'
     +'<span class="pill"><span class="dot"></span><b>运行中</b> '+fmtUp(o.uptimeSec)+'</span>'

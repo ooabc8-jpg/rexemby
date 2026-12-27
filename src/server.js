@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.22';
+const APP_VERSION = '0.7.23';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule, PyModule } = require('./runtime');

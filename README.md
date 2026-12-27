@@ -31,7 +31,7 @@ docker run -d --name rexemby --restart unless-stopped \
   -v ./data:/data ghcr.io/shanelilili/rexemby:latest
 ```
 
-镜像由 GitHub Actions 在推 `main` 时自动构建（linux/amd64 + linux/arm64），也有版本号标签如 `ghcr.io/shanelilili/rexemby:0.7.22`。
+镜像由 GitHub Actions 在推 `main` 时自动构建（linux/amd64 + linux/arm64），也有版本号标签如 `ghcr.io/shanelilili/rexemby:0.7.23`。
 
 ### 方式二：Docker Compose
 

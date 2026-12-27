@@ -1,1 +1,1 @@
-{"version": "0.7.22", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.22/rexemby-v0.7.22.tgz", "sha256": "e95a8b736f4539020a72d455e3594f8d9e5ca06fe8ca1192400c1619587cdbc4", "notes": "面板导航图标换成实心款：仪表盘、拼图、堆叠音乐库、人像圆、省略号圆。"}
+{"version": "0.7.23", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.23/rexemby-v0.7.23.tgz", "sha256": "9b9cbbcab42211ea3311d96d3f6608449421fcc58b83a292d219a6a67083aea1", "notes": "合并 PR #1：媒体库/模块管理分组白卡+彩色图标，修模块开关自动保存与默认密码标签。"}
