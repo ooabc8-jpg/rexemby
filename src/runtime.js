@@ -6,6 +6,8 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const interactionStore = new AsyncLocalStorage();
 
 const MAX_BODY = 32 * 1024 * 1024;
 
@@ -91,6 +93,7 @@ class RexModule {
     this.source = fs.readFileSync(file, 'utf8');
     this.globalParams = globalParams;
     this.logs = [];
+    this.lastInteractions = [];
     this._dataDir = dataDir;
     this._load();
   }
@@ -98,6 +101,7 @@ class RexModule {
   _load() {
     const moduleKey = path.basename(this.file).replace(/\.js$/, '');
     const storage = jsonStore(path.join(this._dataDir, 'storage', moduleKey + '.json'));
+    this.storage = storage;
     const shared = jsonStore(path.join(this._dataDir, 'shared-cache.json'));
     const logs = this.logs;
     const log = level => (...args) => {
@@ -127,8 +131,9 @@ class RexModule {
       tmdb: { get: async () => { throw new Error('tmdb not supported in RexEmby'); } },
       html: { load: () => { throw new Error('Widget.html (cheerio) not supported in RexEmby prototype'); } },
       i18n: v => v,
-      alert: async () => null,
-      openWebView: async () => null,
+      alert: async (opts) => { const a = interactionStore.getStore(); if (a) a.push({ type: 'alert', ...(typeof opts === 'object' ? opts : { message: String(opts ?? '') }) }); return null; },
+      openWebView: async (opts) => { const a = interactionStore.getStore(); if (a) a.push({ type: 'openWebView', ...(typeof opts === 'object' ? opts : { url: String(opts ?? '') }) }); return null; },
+      input: async (opts) => { const a = interactionStore.getStore(); if (a) a.push({ type: 'input', ...(typeof opts === 'object' ? opts : { title: String(opts ?? '') }) }); return null; },
       callSync: () => null,
       callAsync: async () => { throw new Error('unsupported host method'); },
     };
@@ -174,14 +179,19 @@ class RexModule {
     if (typeof fn !== 'function') throw new Error(`module ${this.id} has no function ${functionName}`);
     let timer;
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`call ${functionName} timeout ${timeoutMs}ms`)), timeoutMs); });
-    try { return await Promise.race([Promise.resolve().then(() => fn(argument)), timeout]); }
-    finally { clearTimeout(timer); }
+    const interactions = [];
+    try { return await interactionStore.run(interactions, () => Promise.race([Promise.resolve().then(() => fn(argument)), timeout])); }
+    finally { clearTimeout(timer); this.lastInteractions = interactions; }
   }
 
   async callEntry(entryId, caller = {}) {
     const decl = (this.metadata.modules || []).find(m => m.id === entryId);
     if (!decl) throw new Error(`entry ${entryId} not found in ${this.id}`);
     return this.call(decl.functionName, this.assembleParams(decl, caller));
+  }
+
+  async callAction(functionName, caller = {}) {
+    return this.call(functionName, this.assembleParams(null, caller), 60000);
   }
 
   async search(keyword, caller = {}) {

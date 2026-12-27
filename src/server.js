@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.9';
+const APP_VERSION = '0.5.0';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -707,6 +707,7 @@ function publicUser(u) {
 }
 
 const startedAt = Date.now();
+const kvTokens = new Map(); // 一次性登录回调令牌 -> {moduleId, exp}
 const reqLog = []; const resolveLog = [];
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -714,7 +715,7 @@ const server = http.createServer(async (req, res) => {
   res.on('finish', () => {
     const q = new URLSearchParams(url.search);
     for (const k of [...q.keys()]) if (/^(api_key|token|password|pw|p|t|s)$/i.test(k)) q.delete(k);
-    const qs = q.toString();
+    const qs = url.pathname === '/api/module-kv' ? '' : q.toString();
     const line = { at: Date.now(), method: req.method, path: url.pathname + (qs ? '?' + qs : ''), status: res.statusCode, ms: Date.now() - t0, ua: String(req.headers['user-agent'] || '').slice(0, 60) };
     reqLog.push(line); if (reqLog.length > 200) reqLog.shift();
     console.log('[req]', line.method, line.path, line.status, line.ms + 'ms', line.ua);
@@ -727,6 +728,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(panelHtml());
     }
+    if (pathname === '/api/module-kv') return moduleKv(req, res, url);
     if (pathname.startsWith('/api/panel/')) return panelApi(req, res, url, pathname);
     if (pathname.startsWith('/rest/')) return subsonicApi(req, res, url, pathname);
     if (pathname === '/login' || pathname === '/logout' || pathname === '/status' || pathname === '/ping' || (pathname.startsWith('/api/') && !pathname.startsWith('/api/panel/'))) return absApi(req, res, url, pathname);
@@ -1941,6 +1943,27 @@ function panelAuthed(req) {
   const v = (req.headers['x-panel-token'] || (m && m[1]) || '');
   return v === crypto.createHmac('sha256', TOKEN_SECRET).update('panel').digest('hex').slice(0, 32);
 }
+// 登录页回调：Rex 里登录页成功后跳 rex://module-kv 把凭据写进模块 storage；
+// 面板打开登录页时把 callback 换成这里（带一次性令牌），凭据直接写进服务端模块 storage。
+function moduleKv(req, res, url) {
+  const token = url.searchParams.get('token') || '';
+  const rec = kvTokens.get(token);
+  const html = (title, body) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font-family:-apple-system,sans-serif;padding:40px 24px;text-align:center"><h2>' + title + '</h2><p style="color:#555;line-height:1.7">' + body + '</p></body>'); };
+  if (!rec || rec.exp < Date.now()) { kvTokens.delete(token); return html('链接已过期', '请回 RexEmby 面板重新点登录按钮。'); }
+  kvTokens.delete(token);
+  const mod = modules[rec.moduleId];
+  if (!mod || !mod.storage) return html('模块不存在', '请回 RexEmby 面板确认模块还在。');
+  const keys = [];
+  for (const [k, v] of url.searchParams) {
+    if (['module', 'token', 'id'].includes(k)) continue;
+    mod.storage.set(k, v); keys.push(k);
+  }
+  cache.clear();
+  console.log('[module-kv]', rec.moduleId, '写入键:', keys.join(',') || '(无)');
+  if (!keys.length) return html('没有收到凭据', '登录页没有带回凭据。请回面板点「同步登录状态」确认，或在模块参数里粘贴 Cookie 登录。');
+  return html('登录成功', '凭据已写入 RexEmby。可以关闭此页，回面板点「同步登录状态」确认。');
+}
+
 async function panelApi(req, res, url, pathname) {
   if (pathname === '/api/panel/login' && req.method === 'POST') {
     const body = await readBody(req);
@@ -1980,6 +2003,7 @@ async function panelApi(req, res, url, pathname) {
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
         custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id],
+        actions: (mod.metadata.globalActions || []).map(a => ({ id: a.id, title: a.title, functionName: a.functionName })),
         enabled: config.modules[id]?.enabled !== false,
         globalParams: (mod.metadata.globalParams || []).map(p => ({
           name: p.name, title: p.title, type: p.type, description: p.description || '',
@@ -2006,6 +2030,43 @@ async function panelApi(req, res, url, pathname) {
     }
     saveConfig();
     return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/panel/module/action' && req.method === 'POST') {
+    const body = await readBody(req);
+    const mod = modules[body.id];
+    if (!mod) return sendJson(res, 404, { error: 'module not found' });
+    const action = (mod.metadata.globalActions || []).find(a => a.id === body.actionId);
+    if (!action) return sendJson(res, 404, { error: 'action not found' });
+    try {
+      const result = await mod.callAction(action.functionName, {});
+      const interactions = mod.lastInteractions || [];
+      // action 返回 globalParams（如导出收藏）时写回配置
+      if (result && typeof result === 'object' && result.globalParams) {
+        const cfg = config.modules[body.id] ||= { enabled: true, globalParams: {} };
+        Object.assign(cfg.globalParams, result.globalParams);
+        mod.setGlobalParams(cfg.globalParams); saveConfig();
+      }
+      cache.clear();
+      const web = interactions.find(i => i.type === 'openWebView' && i.url);
+      let openUrl = null, note = '';
+      if (web) {
+        const token = crypto.randomBytes(16).toString('hex');
+        kvTokens.set(token, { moduleId: body.id, exp: Date.now() + 15 * 60 * 1000 });
+        const base = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;
+        const callback = base + '/api/module-kv?module=' + encodeURIComponent(body.id) + '&token=' + token;
+        try {
+          const u = new URL(web.url);
+          if (!u.searchParams.has('callback')) u.searchParams.set('callback', callback);
+          openUrl = u.toString();
+        } catch { openUrl = web.url; }
+        note = '已打开登录页：扫码/短信登录成功后凭据会自动写回 RexEmby（15 分钟内有效）；若登录页没有自动跳回，请回面板点「同步登录状态」确认，或在模块参数里粘贴 Cookie 登录。';
+      }
+      const alerts = interactions.filter(i => i.type === 'alert').map(i => i.message || i.title || '').filter(Boolean);
+      const message = (result && typeof result === 'object' && result.message) || (typeof result === 'string' ? result : '') || alerts.join('\n') || '已执行';
+      return sendJson(res, 200, { ok: true, message, openUrl, title: web?.title || action.title, note });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 200) });
+    }
   }
   if (pathname === '/api/panel/password' && req.method === 'POST') {
     const body = await readBody(req);
@@ -2369,6 +2430,7 @@ async function render(){
           if(p.description)c+='<small class="d">'+esc(p.description)+'</small>';
         }
         if(!mod.globalParams.length)c+='<p class="hint" style="margin:6px 0">无参数</p>';
+        if((mod.actions||[]).length){c+='<label class="fl" style="margin-top:14px">模块操作</label>'+mod.actions.map(a=>'<button type="button" class="act" style="width:100%;margin-top:8px;background:#eef0ff;color:#4f46e5;box-shadow:none" onclick="runAction(\\''+mod.id+'\\',\\''+a.id+'\\')">'+esc(a.title)+'</button>').join('');}
         c+='<button class="act" style="width:100%;margin-top:14px" onclick="saveModule(\\''+mod.id+'\\')">保存</button></div>';
       }
       c+='<div style="flex:1"></div>'
@@ -2468,6 +2530,7 @@ async function saveUser(){await api('/api/panel/user','POST',{name:document.getE
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
+async function runAction(id,actionId){try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\n\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
 async function createCombo(){const idx=[...document.querySelectorAll('.comboentry:checked')].map(x=>S.entries[Number(x.value)]);const name=document.getElementById('comboname').value.trim();if(!name)return alert('先填库名');if(!idx.length)return alert('至少选一个入口');const r=await api('/api/panel/combo','POST',{name,entries:idx.map(e=>({moduleId:e.moduleId,entryId:e.entryId}))});alert(r.error?'创建失败：'+r.error:'组合库已创建');render()}
 async function delCombo(id){if(!confirm('删除这个组合库？'))return;await api('/api/panel/combo/delete','POST',{id});render()}
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}

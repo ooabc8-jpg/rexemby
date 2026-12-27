@@ -1,5 +1,5 @@
 {
-  "version": "0.4.9",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.9/rexemby-v0.4.9.tgz",
-  "notes": "封面缓存：服务端下载落盘 data/covers，长缓存头+ETag/304，进资料库海报不再反复拉取。"
+  "version": "0.5.0",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.0/rexemby-v0.5.0.tgz",
+  "notes": "封面缓存 + 面板模块操作：模块参数里可点登录/退出等 globalActions，登录页扫码后凭据自动写回。"
 }
