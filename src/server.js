@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.3.2';
+const APP_VERSION = '0.3.3';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1602,17 +1602,15 @@ tbody tr{transition:.15s}tbody tr:hover{background:#f7f8fc}
 .modhead .tt{min-width:0;width:100%}
 .modhead .tt b{font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .modhead .tt span{color:var(--mut);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.switch{position:relative;width:50px;height:28px;flex:0 0 50px;cursor:pointer}
+.switch{position:relative;display:inline-block;width:46px;height:26px;flex:none;cursor:pointer}
 .switch input{opacity:0;width:0;height:0;position:absolute}
 .switch i{position:absolute;inset:0;border-radius:999px;background:#d8dbe8;transition:.2s}
-.switch i::after{content:"";position:absolute;width:22px;height:22px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.switch i::after{content:"";position:absolute;width:20px;height:20px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 2px 8px rgba(0,0,0,.4)}
 .switch input:checked+i{background:var(--grad);box-shadow:0 4px 14px rgba(124,92,255,.45)}
-.switch input:checked+i::after{left:25px}
-details{margin-top:6px}
-summary{cursor:pointer;color:#5b3df0;font-size:13.5px;padding:6px 0;list-style:none}
-summary::-webkit-details-marker{display:none}
-summary::before{content:"▸ ";transition:.2s}
-details[open] summary::before{content:"▾ "}
+.switch input:checked+i::after{left:23px}
+.ptoggle{display:block;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:#5b3df0;font-size:13.5px;padding:8px 0;font-family:inherit}
+.pbody{display:none}
+.pbody.open{display:block}
 label.fl{display:block;font-size:13px;color:var(--mut);margin:12px 0 6px}
 input[type=text],input[type=password],select{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;transition:.18s}
 input:focus,select:focus{border-color:var(--acc1);box-shadow:0 0 0 3px rgba(124,92,255,.25)}
@@ -1621,7 +1619,8 @@ button.act{background:var(--grad);color:#fff;border:0;border-radius:12px;padding
 button.act:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(124,92,255,.5)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .users{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px}
-.userchip{display:flex;align-items:center;gap:9px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:6px 16px 6px 7px;font-size:14px}
+.userchip{display:flex;align-items:center;gap:9px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:6px 16px 6px 7px;font-size:14px;cursor:pointer;color:inherit;font-family:inherit}
+.userchip.sel{border-color:var(--acc1);box-shadow:0 0 0 2px rgba(109,92,255,.25);font-weight:700}
 .userchip .av{width:28px;height:28px;border-radius:50%;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff}
 .loginwrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
 .logincard{width:100%;max-width:400px;background:#fff;border:1px solid var(--line);border-radius:26px;padding:38px 34px;box-shadow:0 24px 60px rgba(28,30,60,.14);text-align:center}
@@ -1643,7 +1642,7 @@ button.act:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(124,92,2
   .topbar{padding:14px 18px}.topbar .sub{display:none}
   main{padding:18px 16px 50px}
   .two{grid-template-columns:1fr}
-  .mods{gap:9px}.mod{padding:11px;border-radius:14px}.modicon{width:38px;height:38px;flex-basis:38px;border-radius:11px;font-size:17px}.modhead{gap:7px;margin-bottom:8px}.modhead .tt b{font-size:13px}.modhead .tt span{font-size:10px}.badge{font-size:10.5px;padding:1px 7px;margin-right:4px}.switch{width:42px;height:24px;flex-basis:42px}.switch i::after{width:18px;height:18px}.switch input:checked+i::after{left:21px}button.act{padding:9px 14px;font-size:13px}
+  .mods{gap:9px}.mod{padding:11px;border-radius:14px}.modicon{width:38px;height:38px;flex-basis:38px;border-radius:11px;font-size:17px}.modhead{gap:7px;margin-bottom:8px}.modhead .tt b{font-size:13px}.modhead .tt span{font-size:10px}.badge{font-size:10.5px;padding:1px 7px;margin-right:4px}.switch{width:42px;height:24px}.switch i::after{width:18px;height:18px}.switch input:checked+i::after{left:21px}button.act{padding:9px 14px;font-size:13px}
   .stats3{gap:10px}.stats3 .stat{padding:13px 10px;border-radius:14px}.stats3 .stat .ic{width:32px;height:32px;border-radius:10px;margin-bottom:9px}.stats3 .stat .ic svg{width:16px;height:16px}.stats3 .stat b{font-size:19px}.stats3 .stat span{font-size:11.5px}
   table{font-size:13px}td,th{padding:9px 8px}
 }
@@ -1706,29 +1705,29 @@ async function render(){
         +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+'><i></i></label></div>';
       c+='<div><span class="badge">'+esc(mod.contentType||'video')+'</span>'+(mod.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div>';
       if(mod.globalParams.length){
-        c+='<details><summary>模块参数（'+mod.globalParams.length+' 项）</summary>';
+        c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
         for(const p of mod.globalParams){
           c+='<label class="fl">'+esc(p.title)+' <span class="mono">'+esc(p.name)+'</span>'+(p.hasValue&&p.sensitive?' · 已设置，留空不改':'')+'</label>';
           if(p.enumOptions)c+='<select id="gp-'+mod.id+'-'+p.name+'">'+p.enumOptions.map(o=>'<option value="'+esc(o.value)+'"'+(o.value===p.value?' selected':'')+'>'+esc(o.title)+'</option>').join('')+'</select>';
           else c+='<input id="gp-'+mod.id+'-'+p.name+'" type="'+(p.sensitive?'password':'text')+'" value="'+esc(p.value||'')+'" placeholder="'+(p.sensitive&&p.hasValue?'••••••（已设置）':'')+'">';
           if(p.description)c+='<small class="d">'+esc(p.description)+'</small>';
         }
-        c+='</details>';
+        c+='</div>';
       }
       c+='<div style="flex:1"></div><button class="act" onclick="saveModule(\\''+mod.id+'\\')">保存</button></div>';
       return c;
     }).join('')+'</div>';
   }
   if(tab==='users'){
-    h+='<div class="two"><div class="card"><h3><span class="bar"></span>面板密码</h3><p class="hint">登录本管理台用的密码。</p>'
-      +'<label class="fl">当前面板密码</label><input id="pc" type="password">'
-      +'<label class="fl">新面板密码</label><input id="pn" type="password">'
-      +'<button class="act" onclick="savePanelPw()">修改面板密码</button></div>'
-      +'<div class="card"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。</p>'
-      +'<div class="users">'+S.users.map(u=>'<span class="userchip"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'+esc(u.name)+'</span>').join('')+'</div>'
+    h+='<div class="two"><div class="card"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点账号标签可填入用户名改密。</p>'
+      +'<div class="users">'+S.users.map(u=>'<button type="button" class="userchip" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'+esc(u.name)+'</button>').join('')+'</div>'
       +'<label class="fl">用户名</label><input id="un" type="text">'
       +'<label class="fl">密码（新建或改密）</label><input id="up" type="password">'
-      +'<button class="act" onclick="saveUser()">保存账号</button></div></div>';
+      +'<button class="act" onclick="saveUser()">保存账号</button></div>'
+      +'<div class="card"><h3><span class="bar"></span>面板密码</h3><p class="hint">登录本管理台用的密码。</p>'
+      +'<label class="fl">当前面板密码</label><input id="pc" type="password">'
+      +'<label class="fl">新面板密码</label><input id="pn" type="password">'
+      +'<button class="act" onclick="savePanelPw()">修改面板密码</button></div></div>';
   }
   if(tab==='logs'){
     h+='<div class="card"><h3><span class="bar"></span>最近请求</h3><p class="hint">客户端和播放器的接口调用记录，敏感参数已过滤。</p>'
@@ -1770,6 +1769,8 @@ async function render(){
 }
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()});if(r.token)localStorage.setItem('panelToken',r.token);render()}catch(e){alert('登录失败：密码不对')}}
 async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
+function toggleParams(btn){const body=btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2)}
+function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));el.classList.add('sel');document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
 async function saveUser(){await api('/api/panel/user','POST',{name:document.getElementById('un').value,password:document.getElementById('up').value});alert('已保存');render()}
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}

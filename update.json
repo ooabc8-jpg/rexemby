@@ -1,5 +1,5 @@
 {
-  "version": "0.3.2",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.3.2/rexemby-v0.3.2.tgz",
-  "notes": "面板去掉导航栏 Logo 图标。"
+  "version": "0.3.3",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.3.3/rexemby-v0.3.3.tgz",
+  "notes": "账号页：播放账号在上、面板密码在下，账号标签可点击填入改密。"
 }
