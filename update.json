@@ -1,5 +1,5 @@
 {
-  "version": "0.5.1",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.1/rexemby-v0.5.1.tgz",
-  "notes": "修复面板加载卡顿：注册表/配置异步合并落盘，封面统计后台刷新，预热单并发限流延后，面板 HTML 缓存。"
+  "version": "0.5.2",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.2/rexemby-v0.5.2.tgz",
+  "notes": "修复面板一直加载中：模块操作按钮脚本换行转义错误导致整页脚本失效；加载 10 秒超时显示错误与重试。"
 }

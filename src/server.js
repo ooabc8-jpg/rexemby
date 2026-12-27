@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.5.1';
+const APP_VERSION = '0.5.2';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2383,9 +2383,29 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
 }
 </style></head><body>
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
+<script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
 <script>
 let S=null,tab='overview',UPD=null,UPDERR='';
-async function api(p,m,b){const t=localStorage.getItem('panelToken')||'';const r=await fetch(p,{method:m||'GET',headers:{'content-type':'application/json','x-panel-token':t},body:b?JSON.stringify(b):undefined});if(r.status===401)throw 401;return r.json()}
+const lsGet=()=>{try{return localStorage.getItem('panelToken')||''}catch(e){return ''}};
+const lsSet=v=>{try{localStorage.setItem('panelToken',v)}catch(e){}};
+async function api(p,m,b,timeoutMs){
+  const ms=timeoutMs||30000;let ctrl=null,timer=null;
+  try{ctrl=new AbortController();timer=setTimeout(()=>ctrl.abort(),ms)}catch(e){}
+  try{
+    const r=await fetch(p,{method:m||'GET',headers:{'content-type':'application/json','x-panel-token':lsGet()},body:b?JSON.stringify(b):undefined,signal:ctrl?ctrl.signal:undefined});
+    if(timer)clearTimeout(timer);
+    if(r.status===401)throw 401;
+    return await r.json();
+  }catch(e){
+    if(timer)clearTimeout(timer);
+    if(e===401)throw e;
+    if(e&&e.name==='AbortError')throw new Error('请求超时（'+Math.round(ms/1000)+' 秒），服务可能没响应');
+    throw new Error('连不上服务：'+(e&&e.message?e.message:e));
+  }
+}
+function showLoadError(msg){
+  document.getElementById('app').innerHTML='<div class="loginwrap"><div class="logincard"><div class="mark">'+PLAY+'</div><h1>RexEmby 管理台</h1><p>加载失败：'+esc(msg)+'</p><button class="act" onclick="render()">重试</button><button class="ghost" style="width:100%;margin:12px 0 0" onclick="lsSet(String());render()">重新登录</button></div></div>';
+}
 const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 const ctLabel=t=>({music:'音乐',audiobook:'有声书',video:'视频',podcast:'播客'}[t]||t||'视频');
 const fmtUp=s=>s<3600?Math.floor(s/60)+' 分钟':s<86400?(s/3600).toFixed(1)+' 小时':(s/86400).toFixed(1)+' 天';
@@ -2407,9 +2427,12 @@ function modIcon(m,i){
   return '<div class="modicon" style="background:'+GRADS[i%6]+'">'+letter+'</div>';
 }
 async function render(){
-  try{S=await api('/api/panel/state')}catch(e){
+  try{S=await api('/api/panel/state','GET',null,10000)}catch(e){
+    if(e!==401){showLoadError(e&&e.message?e.message:String(e));return}
     document.getElementById('app').innerHTML='<div class="loginwrap"><div class="logincard"><div class="mark">'+PLAY+'</div><h1>RexEmby 管理台</h1><p>音乐 · 有声书 · 播客</p><input id="pw" type="password" placeholder="面板密码" onkeydown="if(event.key===\\'Enter\\')login()"><button class="act" onclick="login()">登 录</button></div></div>';
     const pw=document.getElementById('pw');if(pw)pw.focus();return}
+  try{
+  if(!S||!S.overview||!Array.isArray(S.modules))throw new Error('服务返回的数据不完整');
   const o=S.overview,cur=TABS.find(t=>t[0]===tab);
   let h='<div class="layout"><aside>'
     +'<div class="logo"><div><b>RexEmby</b><span>音乐 · 有声书 · 播客</span></div></div>'
@@ -2540,8 +2563,9 @@ async function render(){
     h+='</div>';
   }
   document.getElementById('app').innerHTML=h+'</main></div></div>';
+  }catch(e){showLoadError('页面渲染出错：'+(e&&e.message?e.message:e))}
 }
-async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()});if(r.token)localStorage.setItem('panelToken',r.token);render()}catch(e){alert('登录失败：密码不对')}}
+async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()},10000);if(r.token)lsSet(r.token);render()}catch(e){alert(e===401?'登录失败：密码不对':'登录失败：'+(e&&e.message?e.message:e))}}
 async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
 function toggleParams(btn){const body=btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2)}
 function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
@@ -2550,7 +2574,7 @@ async function saveUser(){await api('/api/panel/user','POST',{name:document.getE
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
-async function runAction(id,actionId){try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\n\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
+async function runAction(id,actionId){try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\\n\\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
 async function createCombo(){const idx=[...document.querySelectorAll('.comboentry:checked')].map(x=>S.entries[Number(x.value)]);const name=document.getElementById('comboname').value.trim();if(!name)return alert('先填库名');if(!idx.length)return alert('至少选一个入口');const r=await api('/api/panel/combo','POST',{name,entries:idx.map(e=>({moduleId:e.moduleId,entryId:e.entryId}))});alert(r.error?'创建失败：'+r.error:'组合库已创建');render()}
 async function delCombo(id){if(!confirm('删除这个组合库？'))return;await api('/api/panel/combo/delete','POST',{id});render()}
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
