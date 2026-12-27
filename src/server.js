@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.7.2';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -40,8 +40,9 @@ function makeSaver(file, getObj, opts = {}) {
   const schedule = (delay) => { clearTimeout(timer); timer = setTimeout(flush, delay); timer.unref?.(); };
   return () => {
     if (!pendingSince) pendingSince = Date.now();
-    // 至少等 1.5s 合并连续写入，最多推迟 8s
-    schedule(Math.max(0, Math.min(1500, 8000 - (Date.now() - pendingSince))));
+    // 至少等 minDelay 合并连续写入，最多推迟 maxDelay
+    const minDelay = opts.minDelay ?? 1500, maxDelay = opts.maxDelay ?? 8000;
+    schedule(Math.max(0, Math.min(minDelay, maxDelay - (Date.now() - pendingSince))));
   };
 }
 const saveConfig = makeSaver(CONFIG_FILE, () => config, { pretty: true, mode: 0o600 });
@@ -128,7 +129,7 @@ const ITEMS_FILE = path.join(DATA, 'items.json');
 let registry = {};
 try { registry = JSON.parse(fs.readFileSync(ITEMS_FILE, 'utf8')); } catch { registry = {}; }
 // 注册表可达数 MB：异步落盘 + 强合并，避免每次浏览都同步 stringify+写盘卡住面板
-const saveRegistry = makeSaver(ITEMS_FILE, () => registry);
+const saveRegistry = makeSaver(ITEMS_FILE, () => registry, { minDelay: 15000, maxDelay: 60000 }); // 注册表数 MB，频繁 stringify 会卡死 NAS 事件循环（点开有声书超时为空）
 const sha = s => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 24);
 function registerItem(moduleId, libraryId, raw, parentId) {
   const link = String(raw.link || raw.id || '');
@@ -140,17 +141,23 @@ function registerItem(moduleId, libraryId, raw, parentId) {
   const prevParentReal = prev?.parentId && !prev.parentId.startsWith('lib-') && !prev.parentId.startsWith('rx-entry-') && !prev.parentId.startsWith('combo-');
   const newParentWeak = newParent.startsWith('lib-') || newParent.startsWith('rx-entry-') || newParent.startsWith('combo-');
   const mergedRaw = { ...(prev?.raw || {}), ...raw };
+  for (const k of ['description', 'overview', 'remark']) if (typeof mergedRaw[k] === 'string' && mergedRaw[k].length > 600) mergedRaw[k] = mergedRaw[k].slice(0, 600);
   // 无封面卡片（Spotify 嵌入页当时失败/旧缓存）不能把已注册的真实封面冲成空
   for (const k of ['coverUrl', 'posterPath', 'detailPoster', 'backdropPath', 'image', 'avatar']) {
     if (!mergedRaw[k] && prev?.raw?.[k]) mergedRaw[k] = prev.raw[k];
   }
+  const parentId2 = (prevParentReal && newParentWeak) ? prev.parentId : newParent;
+  // 无变化不落盘：浏览/点开详情会反复注册同一批条目，每次都调度写数 MB 注册表是飞牛卡顿主因
+  const unchanged = prev && prev.parentId === parentId2 && prev.libraryId === libraryId &&
+    Object.keys(mergedRaw).length === Object.keys(prev.raw || {}).length &&
+    Object.entries(mergedRaw).every(([k, v]) => prev.raw[k] === v);
   registry[id] = {
     ...(prev || {}), id, moduleId, libraryId, link,
-    parentId: (prevParentReal && newParentWeak) ? prev.parentId : newParent,
+    parentId: parentId2,
     raw: mergedRaw,
     at: prev?.at || Date.now(),
   };
-  saveRegistry();
+  if (!unchanged) saveRegistry();
   return id;
 }
 
@@ -650,7 +657,7 @@ async function detailItems(rec, userId, serverUrl, token) {
     spFallback = children.length > 0;
   }
   if (!children.length) {
-    detail = await cached(`detail:${rec.moduleId}:${rec.link}`, 10 * 60 * 1000, () => mod.loadDetail(rec.link));
+    detail = await cached(`detail:${rec.moduleId}:${rec.link}`, 60 * 60 * 1000, () => mod.loadDetail(rec.link));
     children = (detail && typeof detail === 'object' && !Array.isArray(detail))
       ? (detail.tracks || detail.episodeItems || detail.childItems || []) : [];
   }
@@ -972,6 +979,12 @@ async function serveCover(req, res, coverKey, poster, title) {
 // ---------- HTTP ----------
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
+  // 大响应 gzip：几千章有声书详情 JSON 可达数 MB，不压缩客户端解析/传输超时显示空
+  if (body.length > 8192 && /gzip/.test(res.req?.headers?.['accept-encoding'] || '')) {
+    const gz = zlib.gzipSync(body, { level: 6 });
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'content-encoding': 'gzip', 'content-length': gz.length, vary: 'accept-encoding' });
+    return res.end(gz);
+  }
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body) });
   res.end(body);
 }
@@ -1929,7 +1942,9 @@ function absAuth(req, url) {
 }
 // 进度跨账号合并读取（同收藏）：夏恩可能用 admin 播、用「夏恩」账号看首页，
 // 按账号隔离会让继续收听为空。写入仍记当前账号。
+let absProgressMemo = { at: 0, value: null };
 function absProgressEntries() {
+  if (absProgressMemo.value && Date.now() - absProgressMemo.at < 3000) return absProgressMemo.value;
   const byId = new Map();
   for (const perUser of Object.values(userData)) {
     for (const [itemId, d] of Object.entries(perUser || {})) {
@@ -1938,7 +1953,8 @@ function absProgressEntries() {
       if (!prev || (d.absProgress.lastUpdate || 0) > (prev.prog.lastUpdate || 0)) byId.set(itemId, { prog: d.absProgress, snapshot: d.snapshot || prev?.snapshot });
     }
   }
-  return [...byId.entries()];
+  absProgressMemo = { at: Date.now(), value: [...byId.entries()] };
+  return absProgressMemo.value;
 }
 function absProgressOf(userId, itemId) {
   return userData[userId]?.[itemId]?.absProgress || absProgressEntries().find(([id]) => id === itemId)?.[1].prog || null;
@@ -1986,7 +2002,8 @@ async function absCollect(absLib, maxEntries = 6) {
       const mod = entryRec && enabledModule(entryRec.moduleId);
       if (!mod) return [];
       try {
-        const list = await cached(`entry:${entryRec.moduleId}:${entryRec.entryId}:1`, 5 * 60 * 1000, () => mod.callEntry(entryRec.entryId, { page: 1 }));
+        let list = await cached(`entry:${entryRec.moduleId}:${entryRec.entryId}:1`, 15 * 60 * 1000, () => mod.callEntry(entryRec.entryId, { page: 1 }));
+        if (!Array.isArray(list) || !list.length) { await new Promise(r => setTimeout(r, 1000)); list = await mod.callEntry(entryRec.entryId, { page: 1 }); } // 听友FM 等入口在飞牛偶发空/失败，重试一次
         const recs = [];
         for (const raw of Array.isArray(list) ? list : []) {
           if (!raw || !(raw.link || raw.id)) continue;
@@ -2010,8 +2027,17 @@ async function absCollect(absLib, maxEntries = 6) {
   });
 }
 async function absChapters(rec) {
-  const items = await detailItems(rec, '', '', '');
-  return items.map(it => registry[it.Id]).filter(Boolean);
+  // 章节缓存 30 分钟：点开详情不再每次重拉模块 loadDetail+重注册几千章（飞牛首点超时显示空）
+  return cached(`abs-chapters:${rec.id}`, 30 * 60 * 1000, async () => {
+    const items = await detailItems(rec, '', '', '');
+    return items.map(it => registry[it.Id]).filter(Boolean);
+  });
+}
+const absPrewarmSeen = new Set();
+function prewarmAbsChapters(recs) {
+  const todo = (recs || []).filter(r => r && !absPrewarmSeen.has(r.id)).slice(0, 12);
+  for (const r of todo) absPrewarmSeen.add(r.id);
+  (async () => { for (const r of todo) { try { await absChapters(r); } catch { /* 预热失败不影响浏览 */ } } })();
 }
 function absGenresOf(rec) {
   const out = [];
@@ -2043,6 +2069,7 @@ function absMetadata(rec, absLib) {
   }
   return { ...base, authors: author ? [{ id: 'aut-' + sha(author), name: author }] : [], authorName: author || null, authorNameLF: author || null, narrators: [], narratorName: null, series: [], seriesName: null, publisher: null, publishedDate: null, isbn: null, asin: null, abridged: false };
 }
+const absChapterDur = ch => durationSec(ch.raw || {}) || 600; // 番茄/悦听吧章节无时长，0 时长会被客户端当空书/空章过滤，给估算值
 function absItem(rec, absLib, userId, expanded, chapters) {
   const raw = rec.raw || {};
   const poster = posterOf(raw) || moduleIcon(rec.moduleId);
@@ -2051,7 +2078,7 @@ function absItem(rec, absLib, userId, expanded, chapters) {
     path: '/' + absLib.id + '/' + rec.id, relPath: rec.id, isFile: false,
     mtimeMs: rec.at || Date.now(), ctimeMs: rec.at || Date.now(), birthtimeMs: rec.at || Date.now(),
     addedAt: rec.at || Date.now(), updatedAt: rec.at || Date.now(), isMissing: false, isInvalid: false,
-    mediaType: absLib.mediaType, media: null, numFiles: chapters ? chapters.length : 0, size: 0,
+    mediaType: absLib.mediaType, media: null, numFiles: chapters ? chapters.length : (rec.childCount || 1), size: 0,
     userMediaProgress: null, userMediaProgressId: null,
   };
   const prog = absProgressOf(userId, rec.id);
@@ -2060,19 +2087,19 @@ function absItem(rec, absLib, userId, expanded, chapters) {
     const episodes = (chapters || []).map((ch, i) => absEpisode(rec, ch, i));
     item.media = {
       id: 'med-' + rec.id, libraryItemId: rec.id, metadata: absMetadata(rec, absLib),
-      coverPath: poster ? '/api/items/' + rec.id + '/cover' : null, tags: [], numEpisodes: episodes.length,
+      coverPath: poster ? '/api/items/' + rec.id + '/cover' : null, tags: [], numEpisodes: episodes.length || rec.childCount || 1,
       autoDownloadEpisodes: false, autoDownloadSchedule: null, lastEpisodeCheck: Date.now(), maxEpisodesToKeep: 0, maxNewEpisodesToDownload: 3,
       ...(expanded ? { episodes } : {}),
     };
     item.recentEpisode = episodes[0] || null;
   } else {
-    const chs = (chapters || []).map((ch, i) => ({ id: i, start: 0, end: durationSec(ch.raw || {}), title: clean(ch.raw?.title) || ('第' + (i + 1) + '章') }));
+    const chs = (chapters || []).map((ch, i) => ({ id: i, start: 0, end: absChapterDur(ch), title: clean(ch.raw?.title) || ('第' + (i + 1) + '章') }));
     let acc = 0; for (const c of chs) { c.start = acc; acc += (c.end || 0); c.end = acc; }
     item.media = {
       id: 'med-' + rec.id, libraryItemId: rec.id, metadata: absMetadata(rec, absLib),
       coverPath: poster ? '/api/items/' + rec.id + '/cover' : null, tags: [],
-      duration: acc || durationSec(raw), size: 0, tracks: null, audioFiles: null, chapters: expanded ? chs : null,
-      numTracks: chapters ? chapters.length : 0, numAudioFiles: chapters ? chapters.length : 0, numChapters: chapters ? chapters.length : 0,
+      duration: acc || durationSec(raw) || (rec.childCount || 1) * 600, size: 0, tracks: null, audioFiles: null, chapters: expanded ? chs : null,
+      numTracks: chapters ? chapters.length : (rec.childCount || 1), numAudioFiles: chapters ? chapters.length : (rec.childCount || 1), numChapters: chapters ? chapters.length : (rec.childCount || 1),
       ebookFile: null, supplementaryFiles: null,
     };
     if (expanded && chapters) {
@@ -2083,16 +2110,14 @@ function absItem(rec, absLib, userId, expanded, chapters) {
   return item;
 }
 function absAudioFile(ch, i) {
-  const dur = durationSec(ch.raw || {});
-  return { index: i + 1, ino: ch.id, metadata: { filename: (clean(ch.raw?.title) || ('track' + (i + 1))) + '.mp3', ext: '.mp3', path: '/' + ch.id, relPath: ch.id, size: 0, mtimeMs: Date.now(), ctimeMs: Date.now(), birthtimeMs: Date.now() }, addedAt: Date.now(), updatedAt: Date.now(), trackNumFromMeta: i + 1, discNumFromMeta: 1, trackNumFromFilename: i + 1, discNumFromFilename: 1, manuallyVerified: false, exclude: false, error: null, format: 'MP3', duration: dur, bitRate: 128000, language: null, codec: 'mp3', timeBase: '1/1000', channels: 2, channelLayout: 'stereo', chapters: [], embeddedCoverArt: null, metaTags: {}, mimeType: 'audio/mpeg' };
+  return { index: i + 1, ino: ch.id, metadata: { filename: (clean(ch.raw?.title) || ('track' + (i + 1))) + '.mp3', ext: '.mp3', path: '/' + ch.id, relPath: ch.id, size: 0 }, addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now(), trackNumFromMeta: i + 1, discNumFromMeta: 1, exclude: false, error: null, format: 'MP3', duration: absChapterDur(ch), bitRate: 128000, codec: 'mp3', channels: 2, chapters: [], mimeType: 'audio/mpeg' };
 }
 function absTrack(rec, ch, i, token) {
-  const dur = durationSec(ch.raw || {});
-  return { index: i + 1, startOffset: 0, duration: dur, title: clean(ch.raw?.title) || ('第' + (i + 1) + '章'), contentUrl: '/api/items/' + rec.id + '/file/' + ch.id + (token ? '?token=' + encodeURIComponent(token) : ''), mimeType: 'audio/mpeg', codec: 'mp3', metadata: { filename: 'track' + (i + 1) + '.mp3', ext: '.mp3', path: '/' + ch.id, relPath: ch.id, size: 0, mtimeMs: Date.now(), ctimeMs: Date.now(), birthtimeMs: Date.now() } };
+  return { index: i + 1, startOffset: 0, duration: absChapterDur(ch), title: clean(ch.raw?.title) || ('第' + (i + 1) + '章'), contentUrl: '/api/items/' + rec.id + '/file/' + ch.id + (token ? '?token=' + encodeURIComponent(token) : ''), mimeType: 'audio/mpeg', codec: 'mp3', metadata: { filename: 'track' + (i + 1) + '.mp3', ext: '.mp3', path: '/' + ch.id, relPath: ch.id, size: 0 } };
 }
 function absEpisode(rec, ch, i) {
   const raw = ch.raw || {};
-  return { id: ch.id, libraryItemId: rec.id, index: i + 1, season: null, episode: String(i + 1), episodeType: 'full', title: clean(raw.title) || ('第' + (i + 1) + '集'), subtitle: null, description: clean(raw.description || raw.overview) || null, pubDate: null, publishedAt: null, duration: durationSec(raw), size: 0, audioFile: absAudioFile(ch, i), chapters: [], addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now() };
+  return { id: ch.id, libraryItemId: rec.id, index: i + 1, season: null, episode: String(i + 1), episodeType: 'full', title: clean(raw.title) || ('第' + (i + 1) + '集'), subtitle: null, description: clean(raw.description || raw.overview) || null, pubDate: null, publishedAt: null, duration: durationSec(raw) || 600, size: 0, audioFile: absAudioFile(ch, i), chapters: [], addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now() };
 }
 async function proxyStream(req, res, rec) { return streamResource(req, res, rec); }
 function absSaveProgress(userId, itemId, episodeId, body) {
@@ -2110,6 +2135,7 @@ function absSaveProgress(userId, itemId, episodeId, body) {
   if (registry[itemId]) d.snapshot = snapshotOf(registry[itemId]); // registry 丢失时继续收听可重建
   d.position = Math.round(currentTime * TICKS);
   d.lastPlayed = Date.now();
+  absProgressMemo = { at: 0, value: null };
   saveUserData();
   return d.absProgress;
 }
@@ -2197,6 +2223,7 @@ async function absApi(req, res, url, pathname) {
       }
     }
     if (!recs) recs = await absCollect(absLib);
+    prewarmAbsChapters(recs.slice(0, 12)); // 首页露出的书后台预热章节，点开命中缓存
     const limit = Number(q.get('limit') || 0);
     const page = Number(q.get('page') || 0);
     let results = recs.map(r => absItem(r, absLib, user.id, false, null));
@@ -2249,6 +2276,7 @@ async function absApi(req, res, url, pathname) {
         shelves.push({ id: 'genre-' + sha(absLib.moduleId + '|' + label).slice(0, 12), label, labelStringKey: null, type: shelfType, entities: entryRecs.slice(0, shelfLimit).map(r => absItem(r, absLib, user.id, false, null)), total: entryRecs.length });
       }
     }
+    prewarmAbsChapters(recs.slice(0, 12));
     const entities = recs.slice(0, shelfLimit).map(r => absItem(r, absLib, user.id, false, null));
     if (entities.length) {
       shelves.push({ id: 'recently-added', label: '最近添加', labelStringKey: 'LabelRecentlyAdded', type: shelfType, entities, total: recs.length });
