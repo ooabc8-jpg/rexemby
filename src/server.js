@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.6';
+const APP_VERSION = '0.7.7';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -109,7 +109,8 @@ function bundleStatus() {
   const b = bundleCfg();
   return { md5Url: b.md5Url || '', encUrl: b.encUrl || '', decryptUrl: b.decryptUrl || '',
     version: b.state.version || null, md5: b.state.md5 || null, updatedAt: b.state.updatedAt || null,
-    lastCheckAt: b.state.lastCheckAt || null, lastError: b.state.lastError || null,
+    lastCheckAt: b.state.lastCheckAt || null, lastError: b.state.lastError || null, checking: bundleChecking,
+    configured: !!(b.md5Url && b.decryptUrl),
     modules: [...bundleModuleIds].filter(id => modules[id]).map(id => ({ id, title: modules[id].metadata.title, version: modules[id].metadata.version })) };
 }
 async function checkBundleUpdate() {
@@ -3522,6 +3523,9 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
 .entrypick{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;max-height:320px;overflow:auto;padding:4px}
 .entrypick label{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;cursor:pointer}
 .kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #eef0f6;font-size:14px}.kv span{color:var(--mut)}
+.bdrow{padding:10px 0;border-bottom:1px solid #eef0f6}.bdrow .lab{color:var(--mut);font-size:13px;margin-bottom:4px}.bdrow .val{font-size:15px;line-height:1.7;word-break:break-all}.bdrow .val.mono{font-family:ui-monospace,Menlo,monospace;font-size:13.5px}
+button.bdcheck{background:linear-gradient(135deg,#ffb03a,#ff7a3d);color:#fff;border:0;border-radius:12px;padding:12px 26px;font-size:15px;font-weight:600;cursor:pointer;margin-top:16px;box-shadow:0 8px 20px rgba(255,138,61,.38);font-family:inherit}button.bdcheck:disabled{opacity:.55;cursor:default}
+details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0;list-style:none}details.bdadv summary::-webkit-details-marker{display:none}details.bdadv summary::before{content:'▸ '}details.bdadv[open] summary::before{content:'▾ '}
 .userchip .av{width:28px;height:28px;border-radius:50%;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff}
 .loginwrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
 .logincard{width:100%;max-width:400px;background:#fff;border:1px solid var(--line);border-radius:26px;padding:38px 34px;box-shadow:0 24px 60px rgba(28,30,60,.14);text-align:center}
@@ -3780,20 +3784,28 @@ async function render(){
       +((pl.last||[]).length?'<div style="margin-top:14px">'+pl.last.map(r=>'<div class="kv"><span>'+esc(r.from)+' → '+esc(r.next)+'</span><b>'+(r.ok===null?'预加载中':r.ok?'已就绪':'失败')+'</b></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有预加载记录，播放一首后这里会显示。</p>')
       +'</div>';
     const mu=S.moduleUpdate||{};
-    h+='<div class="card"><h3><span class="bar"></span>模块包</h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
+    h+='<div class="card"><h3><span class="bar"></span>模块更新（hub）</h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
       +'<div class="kv"><span>已加载模块</span><b>'+S.modules.map(m=>esc(m.title)+' '+esc(m.version)).join('、')+'</b></div>'
       +'<div class="kv"><span>上次检查</span><b>'+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</b></div>'
       +((mu.results||[]).length?mu.results.map(r=>'<div class="kv"><span>'+esc(r.id)+' '+esc(r.current)+(r.latest?' → '+esc(r.latest):'')+'</span><b>'+esc(r.status)+'</b></div>').join(''):'')
       +'<button class="act" onclick="checkModuleUpdate()">检查模块更新</button></div>';
     const bd=S.bundle||{};
-    h+='<div class="card"><h3><span class="bar"></span>加密包（授权解密服务）</h3><p class="hint">同短剧 FAKEMBY 模式：作者加密的模块包由作者解密服务下发，服务端只在内存沙箱运行，明文不落盘。Rex 的 REXENC 加密模块只能在 Rex 内使用，这里接不了，需作者提供解密服务包或明文版。</p>'
-      +'<div class="kv"><span>包版本</span><b>'+esc(bd.version||'未接入')+'</b></div>'
-      +'<div class="kv"><span>包内模块</span><b>'+((bd.modules||[]).map(m=>esc(m.title)+' '+esc(m.version)).join('、')||'无')+'</b></div>'
-      +(bd.lastError?'<div class="kv"><span>上次错误</span><b>'+esc(bd.lastError)+'</b></div>':'')
-      +'<label class="fl">包 md5 地址</label><input id="bdmd5" type="text" value="'+esc(bd.md5Url||'')+'" placeholder="https://…/bundle.md5">'
-      +'<label class="fl">加密包地址（可选）</label><input id="bdenc" type="text" value="'+esc(bd.encUrl||'')+'" placeholder="https://…/bundle.enc">'
+    const bdMods=bd.modules||[];
+    const bdTime=bd.lastCheckAt?(()=>{const d=new Date(bd.lastCheckAt);return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')})():'未检查';
+    h+='<div class="card"><h3><span class="bar"></span>模块包</h3><p class="hint">'
+      +(bdMods.length?bdMods.length+' 个模块的加密包，安装即用、自动更新，更新失败保留旧版。':'作者模块的加密包，安装即用、自动更新，更新失败保留旧版。在下方「高级」里填包地址接入，服务端只在内存运行，明文不落盘。')
+      +'</p>'
+      +'<div class="bdrow"><div class="lab">模块包版本</div><div class="val">'+esc(bd.version||'未接入')+'</div></div>'
+      +'<div class="bdrow"><div class="lab">包 md5</div><div class="val mono">'+esc(bd.md5||'—')+'</div></div>'
+      +'<div class="bdrow"><div class="lab">已加载模块</div><div class="val">'+(bdMods.map(m=>esc(m.title)+' '+esc(m.version)).join('、')||'无')+'</div></div>'
+      +'<div class="bdrow"><div class="lab">上次检查</div><div class="val">'+esc(bdTime)+'</div></div>'
+      +(bd.lastError?'<p style="color:var(--bad);font-size:13px;margin:12px 0 0">上次更新失败，保留旧版：'+esc(bd.lastError)+'</p>':'')
+      +'<button class="bdcheck" id="bdcheckbtn" onclick="checkBundle()"'+(bd.checking?' disabled':'')+'>'+(bd.checking?'检查中…':'检查模块包更新')+'</button>'
+      +'<details class="bdadv"'+(bd.configured?'':' open')+'><summary>高级：包地址配置（留空恢复内置默认）</summary>'
+      +'<label class="fl">bundle.md5 地址</label><input id="bdmd5" type="text" value="'+esc(bd.md5Url||'')+'" placeholder="https://…/bundle.md5">'
+      +'<label class="fl">bundle.enc 地址</label><input id="bdenc" type="text" value="'+esc(bd.encUrl||'')+'" placeholder="https://…/bundle.enc">'
       +'<label class="fl">解密服务地址</label><input id="bddec" type="text" value="'+esc(bd.decryptUrl||'')+'" placeholder="https://…（POST /decrypt）">'
-      +'<button class="act" onclick="saveBundle()">保存并检查更新</button></div>';
+      +'<button class="act" onclick="saveBundle()">保存配置</button></details></div>';
   }
   if(tab==='users'){
     h+='<div class="two"><div class="card"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点账号标签可填入用户名改密。</p>'
@@ -3882,7 +3894,8 @@ async function delCombo(id){if(!confirm('删除这个组合库？'))return;await
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
 async function cacheRefresh(){await api('/api/panel/cache/refresh','POST',{});alert('已开始刷新全部库');render()}
 async function setPreload(enabled){await api('/api/panel/preload','POST',{enabled});render()}
-async function saveBundle(){const r=await api('/api/panel/bundle','POST',{md5Url:document.getElementById('bdmd5').value.trim(),encUrl:document.getElementById('bdenc').value.trim(),decryptUrl:document.getElementById('bddec').value.trim(),check:true},90000);alert(r.error?'加密包更新失败，保留旧版：'+r.error:(r.skipped?'已保存（未填全 md5/解密服务地址）':'加密包已更新'));render()}
+async function saveBundle(){try{const r=await api('/api/panel/bundle','POST',{md5Url:document.getElementById('bdmd5').value.trim(),encUrl:document.getElementById('bdenc').value.trim(),decryptUrl:document.getElementById('bddec').value.trim()},30000);alert(r.error?'保存失败：'+r.error:'已保存配置');render()}catch(e){alert('保存失败：'+e.message)}}
+async function checkBundle(){const btn=document.getElementById('bdcheckbtn');if(btn){btn.disabled=true;btn.textContent='检查中…'}try{const r=await api('/api/panel/bundle','POST',{check:true},90000);alert(r.error?'模块包更新失败，保留旧版：'+r.error:r.skipped==='not-configured'?'还没填包地址，在「高级」里填 bundle.md5 和解密服务地址':r.skipped==='checking'?'正在检查中':r.upToDate?'已是最新版本':'模块包已更新到 '+(r.version||'新版'))}catch(e){alert('检查失败：'+e.message)}render()}
 async function checkModuleUpdate(){const r=await api('/api/panel/modules/check-update','POST',{});alert(r.error?'检查失败：'+r.error:'检查完成');render()}
 async function importModule(){const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value});alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+' v'+r.version);render()}
 async function delModule(id){if(!confirm('删除这个导入模块？'))return;const r=await api('/api/panel/module/delete','POST',{id});alert(r.error?'删除失败：'+r.error:'已删除');render()}

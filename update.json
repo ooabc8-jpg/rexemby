@@ -1,5 +1,5 @@
 {
-  "version": "0.7.6",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.6/rexemby-v0.7.6.tgz",
-  "notes": "授权加密包接入：作者解密服务下发、内存沙箱运行不落盘；REXENC 只能在 Rex 内使用。"
+  "version": "0.7.7",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.7/rexemby-v0.7.7.tgz",
+  "notes": "面板模块包区改短剧版样式：版本/md5/已加载模块/上次检查/检查更新/高级包地址配置。"
 }
