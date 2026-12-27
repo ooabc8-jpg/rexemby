@@ -1,1 +1,1 @@
-{"version": "0.7.20", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.20/rexemby-v0.7.20.tgz", "sha256": "ce85c76472011c29be6a0044fdee476b8e8471a502af1e420eee8e04a4787cb1", "notes": "镜像自动构建、在线更新回滚、SSRF 校验、密码哈希、py 总开关、手机端单列卡片。"}
+{"version": "0.7.21", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.21/rexemby-v0.7.21.tgz", "sha256": "4e151422ebc74c7e81ddca7264e3b95e706b5af972a025a5178eb2b9fcbe5665", "notes": "面板手机端 iOS 设置风格改版：分组白卡列表、iOS 开关、模块行展开详情。"}

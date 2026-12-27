@@ -5,15 +5,14 @@ function panelHtml() { if (_panelHtmlCache) return _panelHtmlCache; const html =
 function panelHtmlBuild() {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RexEmby 管理台</title><style>
-:root{--bg:#f5f6fa;--panel:#ffffff;--panel2:#f0f1f7;--line:#e4e6f0;--txt:#1c1e2e;--mut:#767b92;--acc1:#7c5cff;--acc2:#3b82f6;--grad:linear-gradient(135deg,#7c5cff,#3b82f6);--ok:#0da678;--bad:#e5486c;--r:18px}
+:root{--bg:#F2F2F7;--panel:#FFFFFF;--panel2:#F2F2F7;--line:#E5E5EA;--txt:#1C1C1E;--mut:#8E8E93;--acc1:#007AFF;--acc2:#007AFF;--grad:#007AFF;--ok:#34C759;--bad:#FF3B30;--r:18px}
 *{box-sizing:border-box}html,body{margin:0;padding:0}
 body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--bg);color:var(--txt);min-height:100vh}
-body::before{content:"";position:fixed;inset:0;background:radial-gradient(900px 500px at 85% -10%,rgba(124,92,255,.10),transparent 60%),radial-gradient(700px 500px at -10% 110%,rgba(59,130,246,.08),transparent 60%),radial-gradient(500px 300px at 50% 120%,rgba(236,72,153,.05),transparent 60%);pointer-events:none;z-index:0}
 #app{position:relative;z-index:1}
 .layout{display:flex;min-height:100vh}
 aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px 16px;display:flex;flex-direction:column;gap:6px;background:rgba(255,255,255,.85);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-right:1px solid var(--line)}
 .logo{display:flex;align-items:center;gap:12px;padding:4px 8px 20px}
-.logo .mark{width:44px;height:44px;border-radius:14px;background:var(--grad);display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(124,92,255,.45);flex:0 0 44px}
+.logo .mark{width:44px;height:44px;border-radius:14px;background:var(--grad);display:flex;align-items:center;justify-content:center;box-shadow:none;flex:0 0 44px}
 .logo b{font-size:19px;letter-spacing:.3px;display:block;line-height:1.15}
 .logo span{font-size:12px;color:var(--mut)}
 .navbtn{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:none;border:0;color:var(--mut);font-size:15px;padding:12px 14px;border-radius:13px;cursor:pointer;transition:.18s}
@@ -21,7 +20,7 @@ aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px
 .navbtn:hover{background:var(--panel2);color:var(--txt)}
 .morenav{display:none}
 .navbtn{position:relative}.reddot{position:absolute;top:8px;right:12px;width:9px;height:9px;border-radius:50%;background:#f43f5e;box-shadow:0 0 0 2px #fff;z-index:1}.inlinedot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#f43f5e;margin-left:7px;vertical-align:2px}
-.navbtn.on{background:linear-gradient(135deg,rgba(124,92,255,.14),rgba(59,130,246,.14));color:#5b3df0;box-shadow:inset 0 0 0 1px rgba(124,92,255,.25)}
+.navbtn.on{background:#EEEEF5;color:#007AFF}
 .sidefoot{margin-top:auto;padding:12px;border-radius:14px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--mut);line-height:1.7}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok);margin-right:6px;animation:pulse 2s infinite}
 @keyframes pulse{50%{opacity:.45}}
@@ -32,99 +31,99 @@ aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px
 .topbar .sp{flex:1}
 .pill{display:inline-flex;align-items:center;gap:7px;padding:7px 14px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:13px;color:var(--mut)}
 .pill b{color:var(--txt)}
-.refresh{background:var(--grad);color:#fff;border:0;border-radius:999px;padding:9px 18px;font-size:14px;cursor:pointer;box-shadow:0 6px 18px rgba(124,92,255,.4);transition:.18s}
-.refresh:hover{transform:translateY(-1px);box-shadow:0 10px 24px rgba(124,92,255,.5)}
+.refresh{background:var(--grad);color:#fff;border:0;border-radius:999px;padding:9px 18px;font-size:14px;cursor:pointer;box-shadow:none;transition:.18s}
+.refresh:hover{transform:translateY(-1px);box-shadow:none}
 main{max-width:1180px;margin:0 auto;padding:26px 30px 60px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:16px;margin-bottom:20px}
 .stats3{grid-template-columns:repeat(3,1fr)}
-.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px;backdrop-filter:blur(12px);transition:.18s}
-.stat{box-shadow:0 4px 18px rgba(28,30,60,.05)}.stat:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(28,30,60,.10)}
+.stat{background:var(--panel);border:0;border-radius:16px;padding:20px;transition:.18s}
+.stat{box-shadow:0 1px 2px rgba(0,0,0,.04)}
 .stat .ic{width:42px;height:42px;border-radius:13px;display:flex;align-items:center;justify-content:center;margin-bottom:14px;color:#fff}
 .stat b{font-size:27px;display:block;line-height:1.1;font-variant-numeric:tabular-nums}
 .stat span{color:var(--mut);font-size:13px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:22px;margin:0 0 20px;backdrop-filter:blur(12px);box-shadow:0 6px 24px rgba(28,30,60,.06)}
+.card{background:var(--panel);border:0;border-radius:18px;padding:22px;margin:0 0 20px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
 .card h3{margin:0 0 6px;font-size:17px;display:flex;align-items:center;gap:10px}
-.card h3 .bar{width:4px;height:18px;border-radius:4px;background:var(--grad)}
+.card h3 .bar{display:none}
 .card .hint{color:var(--mut);font-size:13px;margin:0 0 14px}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th{text-align:left;color:var(--mut);font-weight:500;font-size:12px;letter-spacing:.6px;padding:10px 12px;border-bottom:1px solid var(--line)}
 td{padding:12px;border-bottom:1px solid #eef0f6;word-break:break-all;vertical-align:middle}
 tr:last-child td{border-bottom:0}
-tbody tr{transition:.15s}tbody tr:hover{background:#f7f8fc}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#6d4aff}
+tbody tr{transition:.15s}tbody tr:hover{background:#F2F2F7}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#007AFF}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
-.badge{display:inline-block;margin-bottom:5px;background:rgba(124,92,255,.18);border:1px solid rgba(124,92,255,.35);color:#6d4aff;border-radius:999px;padding:2px 11px;font-size:12px;margin-right:6px}
+.badge{display:inline-block;margin-bottom:5px;background:rgba(0,122,255,.18);border:1px solid rgba(0,122,255,.35);color:#007AFF;border-radius:999px;padding:2px 11px;font-size:12px;margin-right:6px}
 .badge.gray{background:var(--panel2);border-color:var(--line);color:var(--mut)}
 .badge.green{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.35);color:var(--ok)}
 .badge.red{background:rgba(251,113,133,.12);border-color:rgba(251,113,133,.35);color:var(--bad)}
 .mods{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
-.mod{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0;backdrop-filter:blur(12px);transition:.18s;display:flex;flex-direction:column}
-.mod{box-shadow:0 4px 18px rgba(28,30,60,.05)}.mod:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(28,30,60,.10)}
+.mod{background:var(--panel);border:0;border-radius:16px;padding:14px;min-width:0;transition:.18s;display:flex;flex-direction:column}
+.mod{box-shadow:0 1px 2px rgba(0,0,0,.04)}
 .modhead{display:flex;flex-direction:column;align-items:center;gap:9px;margin-bottom:10px}
 .badges{display:flex;flex-wrap:nowrap;gap:4px;align-items:center;justify-content:center;max-width:100%;overflow:hidden}
 .badges .badge{margin:0;white-space:nowrap;font-size:10px;padding:1px 5px;flex:0 0 auto}
 img.modicon{object-fit:contain;background:#fff}
 .modicon{width:46px;height:46px;border-radius:14px;flex:0 0 46px;object-fit:cover;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#fff;box-shadow:0 6px 16px rgba(28,30,60,.15)}
 .modhead .tt{min-width:0;width:100%;text-align:center}
-.modhead .tt b{font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.modhead .tt b.rename{cursor:pointer}.modhead .tt b.rename:hover{color:#5b3df0}.modhead .tt b .pen{color:var(--mut);font-size:11px;font-weight:400}
+.modhead .tt b{font-size:14.5px;display:inline-flex;align-items:center;gap:4px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modhead .tt b.rename{cursor:pointer}.modhead .tt b.rename:hover{color:#007AFF}.modhead .tt b .pen{color:var(--mut);font-size:11px;font-weight:400;flex:none}
 .modhead .tt span{color:var(--mut);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.switch{position:relative;display:inline-block;width:56px;height:22px;flex:none;cursor:pointer}
+.switch{position:relative;display:inline-block;width:51px;height:31px;flex:none;cursor:pointer}
 .switch input{opacity:0;width:0;height:0;position:absolute}
-.switch i{position:absolute;inset:0;border-radius:999px;background:#d8dbe8;transition:.2s}
-.switch i::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 2px 8px rgba(0,0,0,.4)}
-.switch input:checked+i{background:var(--grad);box-shadow:0 4px 14px rgba(124,92,255,.45)}
-.switch input:checked+i::after{left:37px}
-.ptoggle{display:block;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:#5b3df0;font-size:13.5px;padding:8px 0;font-family:inherit}
+.switch i{position:absolute;inset:0;border-radius:999px;background:#E5E5EA;transition:.2s}
+.switch i::after{content:"";position:absolute;width:27px;height:27px;border-radius:50%;background:#fff;top:2px;left:2px;transition:.2s;box-shadow:0 2px 6px rgba(0,0,0,.18)}
+.switch input:checked+i{background:#34C759}
+.switch input:checked+i::after{left:22px}
+.ptoggle{display:block;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:#007AFF;font-size:13.5px;padding:8px 0;font-family:inherit}
 .pbody{display:none}
 .pbody.open{display:block}
 .pyhead{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:inherit;font-size:13px;padding:8px 0 2px;font-family:inherit}
-.pyhead .pychev{margin-left:auto;flex:none;width:22px;height:22px;border-radius:50%;background:#eef0ff;color:#5b3df0;display:inline-flex;align-items:center;justify-content:center;font-size:12px;line-height:1}
+.pyhead .pychev{margin-left:auto;flex:none;width:22px;height:22px;border-radius:50%;background:#EAF3FF;color:#007AFF;display:inline-flex;align-items:center;justify-content:center;font-size:12px;line-height:1}
 label.fl{display:block;font-size:13px;color:var(--mut);margin:12px 0 6px}
-textarea{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:13px;font-family:ui-monospace,Menlo,monospace;outline:none}input[type=text],input[type=password],select{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;transition:.18s}
-input:focus,select:focus{border-color:var(--acc1);box-shadow:0 0 0 3px rgba(124,92,255,.25)}
-small.d{color:var(--mut);font-size:12px;display:none;margin-top:5px;line-height:1.6}small.d.open{display:block}.qbtn{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1px solid var(--line);background:#eef0ff;color:#5b3df0;font-size:11px;line-height:1;cursor:pointer;padding:0;margin-left:5px;vertical-align:1px;font-family:inherit}
-button.act{background:var(--grad);color:#fff;border:0;border-radius:12px;padding:11px 24px;font-size:14.5px;cursor:pointer;margin-top:16px;box-shadow:0 8px 20px rgba(124,92,255,.38);transition:.18s}
-button.act:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(124,92,255,.5)}
+textarea{width:100%;background:#F2F2F7;color:var(--txt);border:0;border-radius:12px;padding:11px 14px;font-size:13px;font-family:ui-monospace,Menlo,monospace;outline:none}input[type=text],input[type=password],select{width:100%;background:#F2F2F7;color:var(--txt);border:0;border-radius:12px;padding:11px 14px;font-size:14px;outline:none;transition:.18s}
+input:focus,select:focus{border-color:var(--acc1);box-shadow:0 0 0 3px rgba(0,122,255,.18)}
+small.d{color:var(--mut);font-size:12px;display:none;margin-top:5px;line-height:1.6}small.d.open{display:block}.qbtn{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1px solid var(--line);background:#EAF3FF;color:#007AFF;font-size:11px;line-height:1;cursor:pointer;padding:0;margin-left:5px;vertical-align:1px;font-family:inherit}
+button.act{background:var(--grad);color:#fff;border:0;border-radius:12px;padding:11px 24px;font-size:14.5px;cursor:pointer;margin-top:16px;box-shadow:none;transition:.18s}
+button.act:hover{transform:translateY(-1px);box-shadow:none}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .users{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px}
 .userchip{display:flex;align-items:center;gap:9px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:6px 16px 6px 7px;font-size:14px;cursor:pointer;color:inherit;font-family:inherit}
 .userchip.sel{border-color:var(--acc1);box-shadow:0 0 0 2px rgba(109,92,255,.25);font-weight:700}
-.useradd{width:40px;height:40px;border-radius:50%;border:1.5px dashed var(--acc1);background:rgba(124,92,255,.08);color:#6d4aff;font-size:22px;line-height:1;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:center;transition:.15s}
-.useradd:hover{background:rgba(124,92,255,.18)}
-button.danger{background:rgba(229,72,108,.1);color:var(--bad);border:1px solid rgba(229,72,108,.35);border-radius:10px;padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit}
-button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 22px;font-size:14px;cursor:pointer;font-family:inherit;margin-top:16px;margin-right:10px}
+.useradd{width:40px;height:40px;border-radius:50%;border:1.5px dashed var(--acc1);background:rgba(0,122,255,.08);color:#007AFF;font-size:22px;line-height:1;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:center;transition:.15s}
+.useradd:hover{background:rgba(0,122,255,.18)}
+button.danger{background:rgba(255,59,48,.08);color:var(--bad);border:0;border-radius:10px;padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit}
+button.ghost{background:#EAF3FF;color:#007AFF;border:0;border-radius:12px;padding:11px 22px;font-size:14px;cursor:pointer;font-family:inherit;margin-top:16px;margin-right:10px}
 .entrypick{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;max-height:320px;overflow:auto;padding:4px}
 .entrypick label{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;cursor:pointer}
 .kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #eef0f6;font-size:14px}.kv span{color:var(--mut)}
 .btnrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}.btnrow button{margin:0}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.grid2 label.fl{margin-top:4px}
-input[type=number],input[type=file]{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;font-family:inherit;box-sizing:border-box}
+input[type=number],input[type=file]{width:100%;background:#F2F2F7;color:var(--txt);border:0;border-radius:12px;padding:11px 14px;font-size:14px;outline:none;font-family:inherit;box-sizing:border-box}
 .subsec{margin-top:20px;padding-top:16px;border-top:1px solid #eef0f6}.subsec .st{font-size:14px;font-weight:600;margin-bottom:2px}
 .bkrow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 0;border-bottom:1px solid #eef0f6}
 .bkrow .meta{min-width:0;flex:1}.bkrow .meta b{display:block;font-size:13.5px;word-break:break-all}.bkrow .meta small{color:var(--mut);font-size:12px}
 .bkbtns{display:flex;gap:8px;flex:none}.bkbtns button{margin:0;padding:7px 14px;font-size:13px;border-radius:10px}
 .switchrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.switchrow .lab{font-size:14px;font-weight:600}.switchrow .mut{color:var(--mut);font-size:13px;margin-left:auto}
 .bdrow{padding:10px 0;border-bottom:1px solid #eef0f6}.bdrow .lab{color:var(--mut);font-size:13px;margin-bottom:4px}.bdrow .val{font-size:15px;line-height:1.7;word-break:break-all}.bdrow .val.mono{font-family:ui-monospace,Menlo,monospace;font-size:13.5px}
-button.bdcheck{background:linear-gradient(135deg,#ffb03a,#ff7a3d);color:#fff;border:0;border-radius:12px;padding:12px 26px;font-size:15px;font-weight:600;cursor:pointer;margin-top:16px;box-shadow:0 8px 20px rgba(255,138,61,.38);font-family:inherit}button.bdcheck:disabled{opacity:.55;cursor:default}
+button.bdcheck{background:#007AFF;color:#fff;border:0;border-radius:12px;padding:12px 26px;font-size:15px;font-weight:600;cursor:pointer;margin-top:16px;box-shadow:none;font-family:inherit}button.bdcheck:disabled{opacity:.55;cursor:default}
 details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0;list-style:none}details.bdadv summary::-webkit-details-marker{display:none}details.bdadv summary::before{content:'▸ '}details.bdadv[open] summary::before{content:'▾ '}
 .userchip .av{width:28px;height:28px;border-radius:50%;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff}
 .loginwrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
 .logincard{width:100%;max-width:400px;background:#fff;border:1px solid var(--line);border-radius:26px;padding:38px 34px;box-shadow:0 24px 60px rgba(28,30,60,.14);text-align:center}
-.logincard .mark{width:72px;height:72px;border-radius:22px;background:var(--grad);margin:0 auto 18px;display:flex;align-items:center;justify-content:center;box-shadow:0 16px 38px rgba(124,92,255,.5)}
+.logincard .mark{width:72px;height:72px;border-radius:22px;background:var(--grad);margin:0 auto 18px;display:flex;align-items:center;justify-content:center;box-shadow:none}
 .logincard h1{margin:0 0 6px;font-size:24px}
 .logincard p{color:var(--mut);font-size:13.5px;margin:0 0 24px}
 .logincard input{text-align:center;font-size:16px;padding:14px}
 .logincard button{width:100%;padding:14px;font-size:16px;border-radius:14px}
 .empty{color:var(--mut);font-size:14px;padding:26px 0;text-align:center;line-height:1.8}
-.copy{cursor:pointer}.copy:hover{color:#5b3df0}
+.copy{cursor:pointer}.copy:hover{color:#007AFF}
 @media(max-width:820px){
   .layout{flex-direction:column}
   aside{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));top:auto;width:auto;height:auto;z-index:40;display:grid;grid-template-columns:repeat(5,1fr);align-items:stretch;padding:7px;overflow:hidden;gap:2px;background:rgba(255,255,255,.92);backdrop-filter:blur(20px) saturate(1.4);-webkit-backdrop-filter:blur(20px) saturate(1.4);border:1px solid rgba(228,230,240,.9);border-radius:24px;box-shadow:0 18px 44px rgba(28,30,60,.20)}
   .logo{display:none}
   .navbtn{width:100%;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:7px 1px 6px;font-size:10px;line-height:1.15;white-space:nowrap;border-radius:17px;text-align:center}
   .navbtn svg{display:block;width:20px;height:20px;flex:0 0 20px}
-  .navbtn.on{background:var(--grad);color:#fff;box-shadow:0 8px 18px rgba(124,92,255,.42)}
+  .navbtn.on{background:var(--grad);color:#fff;box-shadow:0 8px 18px rgba(0,122,255,.42)}
   .navbtn[data-tab=diag],.navbtn[data-tab=update],.navbtn[data-tab=logs]{display:none}
   .morenav{display:flex}
   .reddot{top:3px;right:calc(50% - 17px)}
@@ -139,7 +138,7 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 }
 .plats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 .plat{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:18px 8px 14px;text-align:center;cursor:pointer;font-family:inherit;color:var(--txt);transition:.18s;width:100%}
-.plat:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(28,30,60,.12);border-color:rgba(124,92,255,.4)}
+.plat:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(28,30,60,.12);border-color:rgba(0,122,255,.4)}
 .plat img{width:56px;height:56px;border-radius:15px;object-fit:cover;display:block;margin:0 auto 10px;box-shadow:0 6px 16px rgba(28,30,60,.18)}
 .plat .pletter{width:56px;height:56px;border-radius:15px;display:flex;align-items:center;justify-content:center;margin:0 auto 10px;font-size:24px;font-weight:700;color:#fff;background:var(--grad)}
 .plat b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -150,7 +149,92 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 .platcard .phead img{width:64px;height:64px;border-radius:17px;object-fit:cover;box-shadow:0 8px 20px rgba(28,30,60,.2)}
 .platcard .phead h3{margin:10px 0 2px}
 @media(max-width:820px){.plats{gap:9px}.plat{padding:14px 4px 11px;border-radius:14px}.plat img,.plat .pletter{width:48px;height:48px;border-radius:13px}.plat b{font-size:13px}.plat span{font-size:11px}}
-.qrmask{position:fixed;inset:0;background:rgba(20,22,40,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px}.qrcard{background:#fff;border-radius:20px;padding:26px;text-align:center;max-width:340px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.3)}.qrcard h3{margin:0 0 6px;font-size:18px}.qrcard p{color:var(--mut);font-size:14px;margin:8px 0;line-height:1.6}#qrimg svg{width:240px;height:240px;max-width:100%}.morecard{text-align:left}.moreitem{width:100%;margin:10px 0 0;display:flex;align-items:center;gap:12px;justify-content:flex-start;text-align:left}.moreitem svg{width:22px;height:22px;flex:0 0 22px}.moreitem b{font-size:15px;white-space:nowrap}.moreitem span{color:var(--mut);font-size:12px;margin-left:auto;text-align:right}.morepage{display:flex;flex-direction:column;gap:12px}.morepage .moreitem{margin:0;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 4px 18px rgba(28,30,60,.05);color:var(--txt);cursor:pointer;font-family:inherit}.morepage .moreitem .mic{width:44px;height:44px;flex:0 0 44px;border-radius:13px;background:linear-gradient(135deg,rgba(124,92,255,.14),rgba(59,130,246,.14));color:#5b3df0;display:flex;align-items:center;justify-content:center}.morepage .moreitem .mic svg{width:22px;height:22px}.morepage .moreitem b{font-size:16px}.morepage .moreitem span{margin-left:0;text-align:left;display:block;margin-top:2px}.morepage .moreitem .mtx{flex:1;min-width:0}.morepage .moreitem .chev{color:var(--mut);font-size:20px;margin-left:auto}
+.qrmask{position:fixed;inset:0;background:rgba(20,22,40,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px}.qrcard{background:#fff;border-radius:20px;padding:26px;text-align:center;max-width:340px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.3)}.qrcard h3{margin:0 0 6px;font-size:18px}.qrcard p{color:var(--mut);font-size:14px;margin:8px 0;line-height:1.6}#qrimg svg{width:240px;height:240px;max-width:100%}.morecard{text-align:left}.moreitem{width:100%;margin:10px 0 0;display:flex;align-items:center;gap:12px;justify-content:flex-start;text-align:left}.moreitem svg{width:22px;height:22px;flex:0 0 22px}.moreitem b{font-size:15px;white-space:nowrap}.moreitem span{color:var(--mut);font-size:12px;margin-left:auto;text-align:right}.morepage{display:flex;flex-direction:column;gap:12px}.morepage .moreitem{margin:0;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 4px 18px rgba(28,30,60,.05);color:var(--txt);cursor:pointer;font-family:inherit}.morepage .moreitem .mic{width:44px;height:44px;flex:0 0 44px;border-radius:13px;background:linear-gradient(135deg,rgba(0,122,255,.14),rgba(59,130,246,.14));color:#007AFF;display:flex;align-items:center;justify-content:center}.morepage .moreitem .mic svg{width:22px;height:22px}.morepage .moreitem b{font-size:16px}.morepage .moreitem span{margin-left:0;text-align:left;display:block;margin-top:2px}.morepage .moreitem .mtx{flex:1;min-width:0}.morepage .moreitem .chev{color:var(--mut);font-size:20px;margin-left:auto}
+
+.mtitle{display:none}.seclabel{font-size:13px;color:var(--mut);margin:22px 0 8px 16px;font-weight:500}
+.svcrows{display:none}.chevbtn{display:none}.cardsub{display:none}
+.pycap{display:inline-flex;flex:none;align-items:center;font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.pycap.ok{background:rgba(52,199,89,.14);color:#248A3D}.pycap.deg{background:rgba(255,149,0,.16);color:#B25E00}.pycap.bad{background:rgba(255,59,48,.12);color:#D70015}.pycap.none{background:#F2F2F7;color:var(--mut)}
+.alertrow{display:flex;align-items:center;gap:12px;background:#FFF8E6;border-radius:16px;padding:14px 16px;margin:0 0 16px;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.alertrow .atx{flex:1;min-width:0}.alertrow b{display:block;font-size:15px}.alertrow span{color:var(--mut);font-size:13px}.alertrow .chev{color:#C7C7CC;font-size:20px;flex:none}
+.allmods{display:flex;align-items:center;min-height:52px;padding:12px 16px;background:var(--panel);border-radius:16px;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.04);font-size:15px}
+.allmods span{color:var(--mut);font-size:13px;margin-left:8px}.allmods .chev{margin-left:auto;color:#C7C7CC;font-size:20px}
+.irow{display:flex;align-items:center;gap:12px;min-height:52px;padding:12px 0}
+.irow+.irow{border-top:.5px solid var(--line)}
+.irow .itx{flex:1;min-width:0}.irow b{display:block;font-size:15px;font-weight:500}.irow small{color:var(--mut);font-size:13px}
+.userrows{display:flex;flex-direction:column}
+.userrow{display:flex;align-items:center;gap:12px;min-height:52px;padding:10px 0;cursor:pointer}
+.userrow+.userrow{border-top:.5px solid var(--line);margin-left:0;padding-left:0}
+.userrow .av{width:40px;height:40px;flex:0 0 40px;border-radius:50%;background:#007AFF;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;color:#fff}
+.userrow .utx{flex:1;min-width:0}.userrow b{display:block;font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.userrow small{color:var(--mut);font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.userrow .chev{color:#C7C7CC;font-size:20px;flex:none}
+.defcap{flex:none;font-size:11px;font-weight:600;background:rgba(255,149,0,.16);color:#B25E00;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.addrow{display:block;width:100%;text-align:left;background:none;border:0;border-top:.5px solid var(--line);color:#007AFF;font-size:15px;padding:14px 0;cursor:pointer;font-family:inherit}
+.morepage{gap:0;background:var(--panel);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.morepage .moreitem{border:0;border-radius:0;box-shadow:none;padding:12px 16px;min-height:52px;background:var(--panel)}
+.morepage .moreitem+.moreitem{border-top:.5px solid var(--line);margin-left:64px;padding-left:0;width:calc(100% - 64px)}
+.morepage .moreitem .mic{width:36px;height:36px;flex:0 0 36px;border-radius:9px;color:#fff}
+.morepage .moreitem:nth-child(1) .mic{background:#34C759}.morepage .moreitem:nth-child(2) .mic{background:#007AFF}.morepage .moreitem:nth-child(3) .mic{background:#8E8E93}
+.morepage .moreitem .chev{color:#C7C7CC}
+@media(max-width:820px){
+  .topbar{display:none}
+  main{padding:14px 16px 112px}
+  .mtitle{display:flex;align-items:center;gap:12px;margin:8px 2px 18px}
+  .mtitle h1{margin:0;font-size:30px;font-weight:700;letter-spacing:-.4px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .runpill{flex:none;display:inline-flex;align-items:center;gap:6px;background:#fff;border-radius:999px;padding:7px 12px;font-size:13px;color:var(--mut);box-shadow:0 1px 2px rgba(0,0,0,.04);white-space:nowrap}
+  .runpill i{width:8px;height:8px;border-radius:50%;background:#34C759;flex:none}
+  aside{border:0;background:rgba(255,255,255,.82);box-shadow:0 10px 34px rgba(0,0,0,.14)}
+  .navbtn.on{background:#EEEEF5;color:#007AFF;box-shadow:none}
+  .card{border-radius:18px;padding:18px 16px;margin-bottom:16px}
+  .stats3{grid-template-columns:1fr 1fr;gap:12px}
+  .stats3 .stat{padding:16px;border-radius:16px}
+  .stats3 .stat .ic{width:36px;height:36px;border-radius:10px;margin-bottom:10px}
+  .stats3 .stat b{font-size:22px}.stats3 .stat span{font-size:13px}
+  .svctable{display:none}
+  .svcrows{display:block}
+  .svcrow{display:flex;align-items:center;gap:12px;min-height:52px;padding:12px 0;cursor:pointer}
+  .svcrow+.svcrow{border-top:.5px solid var(--line)}
+  .svcrow .stx{flex:1;min-width:0}.svcrow b{display:block;font-size:15px;font-weight:500}
+  .svcrow small{color:var(--mut);font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .svcrow .cp{color:#007AFF;flex:none;font-size:17px}
+  /* modules: one white list card */
+  .mods{background:#fff;border-radius:18px;overflow:hidden;gap:0;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+  .mod{border-radius:0;box-shadow:none;padding:0;position:relative}
+  .mod+.mod::before{content:"";position:absolute;top:0;left:64px;right:0;border-top:.5px solid var(--line)}
+  .modhead{flex-direction:row;align-items:center;gap:12px;margin:0;min-height:52px;padding:10px 16px}
+  .modicon{width:40px;height:40px;flex:0 0 40px;border-radius:10px;font-size:17px;box-shadow:none}
+  .modhead .tt{flex:1;width:auto;text-align:left;min-width:0}
+  .modhead .tt b{font-size:15px;font-weight:500}
+  .modhead .tt span{font-size:13px}
+  .chevbtn{display:flex;flex:none;width:28px;height:40px;align-items:center;justify-content:center;background:none;border:0;color:#C7C7CC;font-size:20px;cursor:pointer;font-family:inherit;padding:0}
+  .mods .ptoggle{display:none}
+  .mod>.pbody{padding:2px 16px 16px 64px}
+  .mod>.pbody .pbody{padding:0}
+  .pyhead{white-space:nowrap}
+  .switch{width:51px;height:31px}
+  .switch i::after{width:27px;height:27px;top:2px;left:2px}
+  .switch input:checked+i::after{left:22px}
+  /* expandable cards */
+  .xcard{padding:0;overflow:hidden}
+  .xcard>h3{min-height:52px;margin:0;padding:12px 16px;cursor:pointer;font-size:15px;font-weight:500;align-items:center}
+  .xcard>h3::after{content:"›";margin-left:auto;color:#C7C7CC;font-size:20px;font-weight:400;flex:none}
+  .xcard.open>h3::after{content:"⌄"}
+  .cardsub{display:block;color:var(--mut);font-size:13px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .xcard:not(.open)>*:not(h3){display:none}
+  .xcard.open{padding-bottom:16px}
+  .xcard.open>*:not(h3){margin-left:16px;margin-right:16px}
+  .xcard.open>.plats{margin-left:16px;margin-right:16px}
+  .xcard.open>.btnrow,.xcard.open>button{margin-left:16px}
+  .plats{grid-template-columns:repeat(3,1fr)}
+  /* users */
+  .two{gap:0}
+  .userform{display:none}
+  .usercard.formopen .userform{display:block}
+  .secform{display:none}
+  .seccard.open .secform{display:block}
+  table{display:block;overflow-x:auto}
+}
 </style></head><body>
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
@@ -190,7 +274,7 @@ library:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="cur
 update:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>'};
 const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块、参数与账号登录'],['library','媒体库','组合建库、缓存与预加载'],['users','账号','面板密码与播放账号'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级'],['logs','日志','最近 100 条请求']];
 const PLAY='<svg width="46%" height="46%" viewBox="0 0 24 24" fill="#fff"><path d="M8 5.5v13l11-6.5z"/></svg>';
-const GRADS=['linear-gradient(135deg,#7c5cff,#3b82f6)','linear-gradient(135deg,#ec4899,#8b5cf6)','linear-gradient(135deg,#06b6d4,#3b82f6)','linear-gradient(135deg,#f59e0b,#ef4444)','linear-gradient(135deg,#10b981,#06b6d4)','linear-gradient(135deg,#8b5cf6,#ec4899)'];
+const GRADS=['linear-gradient(135deg,#007AFF,#3b82f6)','linear-gradient(135deg,#ec4899,#8b5cf6)','linear-gradient(135deg,#06b6d4,#3b82f6)','linear-gradient(135deg,#f59e0b,#ef4444)','linear-gradient(135deg,#10b981,#06b6d4)','linear-gradient(135deg,#8b5cf6,#ec4899)'];
 function stat(ic,grad,val,label){return '<div class="stat"><div class="ic" style="background:'+grad+'">'+ic+'</div><b>'+val+'</b><span>'+label+'</span></div>'}
 function modIcon(m,i){
   const letter=esc((m.title||'?').replace(/^xn·/,'').slice(0,1));
@@ -255,7 +339,7 @@ function loginSectionHtml(){
   const L=S.login||{},ov=S.overview||{},lmods=L.modules||[];
   const plats=PLATS.filter(platVisible);
   const others=lmods.filter(m=>m.moduleId!=='xiaen.music'&&m.moduleId!=='xiaen.ximalaya');
-  let h='<div class="card" style="margin-top:20px"><h3><span class="bar"></span>账号登录</h3>'
+  let h='<div class="seclabel">账号与导入</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>账号登录<span class="cardsub">各平台扫码 / Cookie 登录</span></span></h3>'
     +'<p class="hint">点平台图标打开登录界面。网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩扫码走本地 CK 登录服务，成功后凭据自动写回；酷我 / 汽水 / YouTube 走模块登录页；Spotify / 喜马拉雅粘贴 Cookie。登录后 VIP / 歌单可用。</p>';
   if(!plats.length&&!others.length)h+='<div class="empty">暂无需要登录的模块</div>';
   else{
@@ -295,11 +379,12 @@ async function render(){
     +'<div class="sidefoot"><span class="dot"></span>服务运行中<br>版本 v'+esc(o.version||'?')+' · 已运行 '+fmtUp(o.uptimeSec)+'</div></aside>';
   h+='<div class="content"><div class="topbar"><div><h2>'+cur[1]+'</h2></div><span class="sub">'+cur[2]+'</span><div class="sp"></div>'
     +'<span class="pill"><span class="dot"></span><b>运行中</b> '+fmtUp(o.uptimeSec)+'</span>'
-    +'<button class="refresh" onclick="render()">刷新</button></div><main>';
+    +'<button class="refresh" onclick="render()">刷新</button></div><main>'
+    +'<div class="mtitle"><h1>'+cur[1]+'</h1><span class="runpill"><i></i>运行中 · '+fmtUp(o.uptimeSec)+'</span></div>';
   if(tab==='more'){
     h+=morePageHtml();
   }else if(tab==='overview'){
-    if(o.security&&o.security.defaultAdmin)h+='<div class="card" style="border-color:#f59e0b;background:#fffbeb"><h3 style="color:#b45309"><span class="bar" style="background:#f59e0b"></span>默认账号未改密码</h3><p class="hint" style="margin:0">播放账号还是默认的 admin/admin，任何人都能连上你的库。请到「账号」页改掉密码。</p></div>';
+    if(o.security&&o.security.defaultAdmin)h+='<div class="alertrow" onclick="tab=\\'users\\';render()"><span style="font-size:20px">⚠️</span><div class="atx"><b>默认账号未改密码</b><span>播放账号还是 admin/admin，点这里去改</span></div><span class="chev">›</span></div>';
     h+='<div class="stats stats3">'
       +stat(ICONS.modules,GRADS[0],o.enabledModules+' / '+o.moduleCount,'启用模块')
       +stat(ICONS.overview,GRADS[1],o.libraryCount,'媒体库')
@@ -308,79 +393,82 @@ async function render(){
       +stat(ICONS.users,GRADS[3],o.userCount,'播放账号')
       +stat(ICONS.update,GRADS[5],'v'+esc(o.version||'?'),'当前版本')+'</div>';
     h+='<div class="card"><h3><span class="bar"></span>服务接口</h3><p class="hint">在 Rex 里添加资源库时填下面的地址（点地址可复制），账号在「账号」页管理。</p>'
-      +'<table><thead><tr><th>协议</th><th>地址</th><th>说明</th></tr></thead><tbody>'
+      +'<div class="svcrows">'+o.interfaces.map(i=>'<div class="svcrow" title="点击复制" onclick="navigator.clipboard&&navigator.clipboard.writeText(\\''+esc(i.url)+'\\')"><div class="stx"><b>'+esc(i.name)+'</b><small>'+esc(i.url)+' · '+esc(i.desc)+'</small></div><span class="cp">⧉</span></div>').join('')+'</div>'
+      +'<table class="svctable"><thead><tr><th>协议</th><th>地址</th><th>说明</th></tr></thead><tbody>'
       +o.interfaces.map(i=>'<tr><td><b>'+esc(i.name)+'</b></td><td class="mono copy" title="点击复制" onclick="navigator.clipboard&&navigator.clipboard.writeText(\\''+esc(i.url)+'\\');this.style.color=\\'#34d399\\'">'+esc(i.url)+'</td><td style="color:var(--mut)">'+esc(i.desc)+'</td></tr>').join('')
       +'</tbody></table></div>';
-    h+='<div class="card"><h3><span class="bar"></span>模块状态</h3><p class="hint">共 '+S.modules.length+' 个模块，启停与参数在「模块管理」里改。</p><div class="mods">'
-      +S.modules.map((m,i)=>'<div class="mod"><div class="modhead">'+modIcon(m,i)+'<div class="tt"><b class="rename" title="点一下改名" onclick="renameModule(\\''+m.id+'\\')">'+esc(m.title)+' <span class="pen">✎</span></b><span>'+esc(m.id)+' · v'+esc(m.version)+'</span></div></div>'
-        +'</div>').join('')
-      +'</div></div>';
+    h+='<div class="seclabel">模块</div><div class="allmods" onclick="tab=\\'modules\\';render()">查看全部模块<span>'+o.enabledModules+' / '+o.moduleCount+' 已启用</span><span class="chev">›</span></div>';
   }
   if(tab==='modules'){
     const pyOn=!S.overview||S.overview.pySourcesEnabled!==false;
-    h+='<div class="card"><h3><span class="bar"></span>py 源总开关</h3><p class="hint">关掉后所有 TVBox Python 爬虫源停用、不再运行 python，也不能导入新的 py 源；JS 模块不受影响。</p><label class="switch" title="py 源总开关"><input type="checkbox" id="py-toggle"'+(pyOn?' checked':'')+' onchange="togglePySources(this)"><i></i></label> <span style="font-size:14px">'+(pyOn?'已开启':'已关闭')+'</span></div>';
-    h+='<div class="mods">'+S.modules.map((mod,i)=>{
-      let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b class="rename" title="点一下改名" onclick="renameModule(\\''+mod.id+'\\')">'+esc(mod.title)+' <span class="pen">✎</span></b><span>'+esc(mod.id)+' · v'+esc(mod.version)+'</span></div>'
-        +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+'><i></i></label></div>';
-      if(mod.py){
-        const hh=mod.health||null;
-        const badge=!hh?'<span style="color:#8a8fa8">● 未检测</span>':hh.status==='ok'?'<span style="color:#0da678">● 可用</span>':hh.status==='degraded'?'<span style="color:#e8890c">● 部分失效</span>':'<span style="color:#e5486c">● 已失效</span>';
-        const pyOpen=!!PYOPEN[mod.id];
-        c+='<div style="margin-top:6px;font-size:13px;line-height:1.7"><button type="button" class="pyhead" aria-expanded="'+pyOpen+'" title="点一下展开 / 收回检测详情" onclick="togglePy(this,\\''+mod.id+'\\')"><b>py 源检测</b>'+badge+'<span class="pychev">'+(pyOpen?'▾':'▸')+'</span></button><div class="pbody'+(pyOpen?' open':'')+'">'
-          +(hh?'<span style="color:var(--mut)">'+new Date(hh.checkedAt).toLocaleString()+'</span><br><span style="color:var(--mut)">'+esc(hh.summary||'')+'</span>':'<span style="color:var(--mut)">导入时自动测，也可手动测</span>')
-          +((hh&&hh.steps&&hh.steps.length)?'<br>'+hh.steps.map(st=>'<span style="color:'+(st.ok?'#0da678':'#e5486c')+'">'+(st.ok?'✓':'✗')+'</span> '+esc(st.name)+'<span style="color:var(--mut)"> '+esc(st.detail||'')+'</span>').join('<br>'):'')
-          +'<br><button type="button" class="ghost" style="margin-top:8px" onclick="checkPy(\\''+mod.id+'\\')">检测能不能用</button></div></div>';
-      }
-      {
-        c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
+    h+='<div class="seclabel">全部模块</div><div class="mods">'+S.modules.map((mod,i)=>{
+      const hh=mod.py?(mod.health||null):null;
+      const cap=!mod.py?'':!hh?'<span class="pycap none">未检测</span>':hh.status==='ok'?'<span class="pycap ok">● 可用</span>':hh.status==='degraded'?'<span class="pycap deg">● 部分失效</span>':'<span class="pycap bad">● 已失效</span>';
+      const expandable=mod.globalParams.length>0||(mod.actions||[]).length>0||mod.py||mod.custom;
+      const detailOpen=!!PYOPEN[mod.id];
+      let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b class="rename" title="点一下改名" onclick="renameModule(\\''+mod.id+'\\')">'+esc(mod.title)+' <span class="pen">✎</span>'+cap+'</b><span>v'+esc(mod.version)+(mod.globalParams.length?' · '+mod.globalParams.length+' 项参数':'')+'</span></div>'
+        +(expandable?'<button type="button" class="chevbtn" aria-expanded="'+detailOpen+'" title="展开 / 收回详情" onclick="toggleDetail(this)">'+(detailOpen?'⌄':'›')+'</button>':'')
+        +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+(expandable?'':' onchange="saveModule(\\\''+mod.id+'\\\',true)"')+'><i></i></label></div>';
+      if(expandable){
+        c+='<button type="button" class="ptoggle" aria-expanded="'+detailOpen+'" onclick="toggleParams(this)">'+(detailOpen?'▾ ':'▸ ')+(mod.globalParams.length?'模块参数（'+mod.globalParams.length+' 项）':'详情')+'</button><div class="pbody'+(detailOpen?' open':'')+'">';
+        if(mod.py){
+          const badge=!hh?'<span style="color:#8E8E93">● 未检测</span>':hh.status==='ok'?'<span style="color:#248A3D">● 可用</span>':hh.status==='degraded'?'<span style="color:#B25E00">● 部分失效</span>':'<span style="color:#D70015">● 已失效</span>';
+          const pyOpen=!!PYOPEN[mod.id];
+          c+='<div style="font-size:13px;line-height:1.7"><button type="button" class="pyhead" aria-expanded="'+pyOpen+'" title="点一下展开 / 收回检测详情" onclick="togglePy(this,\\''+mod.id+'\\')"><b>py 源检测</b>'+badge+'<span class="pychev">'+(pyOpen?'▾':'▸')+'</span></button><div class="pbody'+(pyOpen?' open':'')+'">'
+            +(hh?'<span style="color:var(--mut)">'+new Date(hh.checkedAt).toLocaleString()+'</span><br><span style="color:var(--mut)">'+esc(hh.summary||'')+'</span>':'<span style="color:var(--mut)">导入时自动测，也可手动测</span>')
+            +((hh&&hh.steps&&hh.steps.length)?'<br>'+hh.steps.map(st=>'<span style="color:'+(st.ok?'#248A3D':'#D70015')+'">'+(st.ok?'✓':'✗')+'</span> '+esc(st.name)+'<span style="color:var(--mut)"> '+esc(st.detail||'')+'</span>').join('<br>'):'')
+            +'<br><button type="button" class="ghost" style="margin-top:8px" onclick="checkPy(\\''+mod.id+'\\')">重新检测</button></div></div>';
+        }
         for(const p of mod.globalParams){
           c+='<label class="fl">'+esc(p.title)+' <span class="mono">'+esc(p.name)+'</span>'+(p.hasValue&&p.sensitive?' · 已设置，留空不改':'')+(p.description?' <button type="button" class="qbtn" aria-expanded="false" title="说明" onclick="toggleDesc(this)">?</button>':'')+'</label>';
           if(p.enumOptions)c+='<select id="gp-'+mod.id+'-'+p.name+'">'+p.enumOptions.map(o=>'<option value="'+esc(o.value)+'"'+(o.value===p.value?' selected':'')+'>'+esc(o.title)+'</option>').join('')+'</select>';
           else c+='<input id="gp-'+mod.id+'-'+p.name+'" type="'+(p.sensitive?'password':'text')+'" value="'+esc(p.value||'')+'" placeholder="'+(p.sensitive&&p.hasValue?'••••••（已设置）':'')+'">';
           if(p.description)c+='<small class="d">'+esc(p.description)+'</small>';
         }
-        if(!mod.globalParams.length)c+='<p class="hint" style="margin:6px 0">无参数</p>';
-        if((mod.actions||[]).length){c+='<label class="fl" style="margin-top:14px">模块操作</label>'+mod.actions.map(a=>'<button type="button" class="act" style="width:100%;margin-top:8px;background:#eef0ff;color:#4f46e5;box-shadow:none" onclick="runAction(\\''+mod.id+'\\',\\''+a.id+'\\')">'+esc(a.title)+'</button>').join('');}
+        if((mod.actions||[]).length){c+='<label class="fl" style="margin-top:14px">模块操作</label>'+mod.actions.map(a=>'<button type="button" class="act" style="width:100%;margin-top:8px;background:#EAF3FF;color:#007AFF;box-shadow:none" onclick="runAction(\\''+mod.id+'\\',\\''+a.id+'\\')">'+esc(a.title)+'</button>').join('');}
         if(((S.login||{}).modules||[]).some(m=>m.moduleId===mod.id))c+='<p class="hint" style="margin:10px 0 0">本模块的账号登录 / Cookie 在下方「账号登录」区统一管理。</p>';
-        c+='<button class="act" style="width:100%;margin-top:14px" onclick="saveModule(\\''+mod.id+'\\')">保存</button></div>';
+        c+='<button class="act" style="width:100%;margin-top:14px" onclick="saveModule(\\''+mod.id+'\\')">保存</button>'
+          +(mod.custom?'<button class="danger" style="width:100%;margin-top:10px;padding:10px" onclick="delModule(\\''+mod.id+'\\')">删除导入模块</button>':'')
+          +'</div>';
       }
-      c+='<div style="flex:1"></div>'
-        +(mod.custom?'<button class="danger" style="margin-top:10px" onclick="delModule(\\''+mod.id+'\\')">删除导入模块</button>':'')+'</div>';
+      c+='</div>';
       return c;
     }).join('')+'</div>';
     h+=loginSectionHtml();
-    h+='<div class="card"><h3><span class="bar"></span>导入自备模块 / py 源</h3><p class="hint">粘贴 Forward / Rex 模块源码，或 TVBox Python 爬虫源（.py）。py 源导入后自动做失效检测：分类、列表、章节、播放逐项测，卡片上显示可用 / 部分失效 / 已失效，之后每天自动复测。只导入自己信任的源。</p>'
+    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>导入自备模块 / py 源<span class="cardsub">粘贴或选 .js / .py 文件</span></span></h3><p class="hint">粘贴 Forward / Rex 模块源码，或 TVBox Python 爬虫源（.py）。py 源导入后自动做失效检测：分类、列表、章节、播放逐项测，卡片上显示可用 / 部分失效 / 已失效，之后每天自动复测。只导入自己信任的源。</p>'
       +'<label class="fl">选文件（.js / .py）</label><input id="impfile" type="file" accept=".js,.py" onchange="loadImportFile()">'
       +'<label class="fl">文件名（可选，py 源填 xxx.py）</label><input id="impname" type="text" placeholder="my-module.js 或 听书源.py">'
       +'<label class="fl">模块源码</label><textarea id="impsrc" rows="8" placeholder="粘贴模块源码…"></textarea>'
       +'<div class="btnrow"><button class="act" onclick="importModule()">导入模块</button><button class="ghost" onclick="checkAllPy()">检测全部 py 源</button></div></div>';
+    h+='<div class="seclabel">管理与高级</div><div class="card"><div class="irow"><div class="itx"><b>py 源总开关</b><small>'+(pyOn?'已开启，TVBox Python 源可运行':'已关闭，不运行 python')+'</small></div><label class="switch" title="py 源总开关"><input type="checkbox" id="py-toggle"'+(pyOn?' checked':'')+' onchange="togglePySources(this)"><i></i></label></div>'
+      +'<div class="irow"><div class="itx"><b>检测全部 py 源</b><small>分类、列表、章节、播放逐项测</small></div><button type="button" class="ghost" style="margin:0" onclick="checkAllPy()">检测</button></div></div>';
   }
   if(tab==='library'){
     const c=S.cache||{cats:{}},cats=c.cats||{};
     const catName={list:'列表缓存',detail:'详情缓存',search:'搜索缓存',cover:'封面缓存',resource:'取址缓存'};
     const fmtB=b=>b>1048576?(b/1048576).toFixed(1)+' MB':b>1024?(b/1024).toFixed(1)+' KB':b+' B';
-    h+='<div class="card"><h3><span class="bar"></span>组合建库</h3><p class="hint">像 Rex 模块一样自由组合：多选模块入口（可跨模块），起名创建，组合库会在 Emby / Subsonic / Audiobookshelf 里作为独立库出现。</p>'
+    h+='<div class="seclabel">组合建库</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>组合建库<span class="cardsub">多选入口拼一个库</span></span></h3><p class="hint">像 Rex 模块一样自由组合：多选模块入口（可跨模块），起名创建，组合库会在 Emby / Subsonic / Audiobookshelf 里作为独立库出现。</p>'
       +'<label class="fl">库名</label><input id="comboname" type="text" placeholder="例如：我的精选">'
       +'<label class="fl">选择入口</label><div class="entrypick">'
       +(S.entries||[]).map((e,i)=>'<label><input type="checkbox" class="comboentry" value="'+i+'"><span>'+esc(e.moduleTitle.replace(/^xn·/,''))+' · '+esc(e.title)+'</span></label>').join('')
-      +'</div><button class="act" onclick="createCombo()">+ 新建组合库</button>'
+      +'</div><button class="act" onclick="createCombo()">＋ 新建组合库</button>'
       +((S.combos||[]).length?'<div style="margin-top:18px">'+S.combos.map(cb=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(cb.name)+'</b> · '+(cb.entries||[]).length+' 个入口</span><button class="danger" onclick="delCombo(\\''+cb.id+'\\')">删除</button></div>').join('')+'</div>':'')
       +'</div>';
-    h+='<div class="card"><h3><span class="bar"></span>数据缓存</h3><p class="hint">列表 5 分钟、详情 10 分钟、搜索 5 分钟、取址 15 分钟；播放解析命中缓存时出声最快。</p>'
+    h+='<div class="seclabel">缓存与备份</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>数据缓存<span class="cardsub">'+c.count+' 条 · '+fmtB(c.bytes||0)+'</span></span></h3><p class="hint">列表 5 分钟、详情 10 分钟、搜索 5 分钟、取址 15 分钟；播放解析命中缓存时出声最快。</p>'
       +'<div class="kv"><span>缓存条目</span><b>'+c.count+'</b></div>'
       +'<div class="kv"><span>占用空间（估算）</span><b>'+fmtB(c.bytes||0)+'</b></div>'
       +'<div class="kv"><span>命中 / 未命中</span><b>'+c.hits+' / '+c.misses+'</b></div>'
       +Object.keys(catName).map(k=>'<div class="kv"><span>'+catName[k]+'</span><b>'+(cats[k]?.count||0)+' 条 · '+fmtB(cats[k]?.bytes||0)+' · 命中 '+(cats[k]?.hits||0)+'</b></div>').join('')
       +'<button class="ghost" onclick="cacheRefresh()">刷新全部库</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-top:16px" onclick="cacheClear()">一键清理缓存</button></div>';
     const pl=S.preload||{};
-    h+='<div class="card"><h3><span class="bar"></span>下一首 / 下一集预加载</h3><p class="hint">当前开始播放即后台预解析下一首/下一集取址（只 1 个），连播切歌秒开。</p>'
+    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>下一首 / 下一集预加载<span class="cardsub">'+(pl.enabled?'已开启':'已关闭')+' · 触发 '+(pl.triggered||0)+' 次</span></span></h3><p class="hint">当前开始播放即后台预解析下一首/下一集取址（只 1 个），连播切歌秒开。</p>'
       +'<div style="display:flex;align-items:center;gap:14px"><label class="switch"><input type="checkbox" id="preloadsw"'+(pl.enabled?' checked':'')+' onchange="setPreload(this.checked)"><i></i></label>'
       +'<span>已触发 '+(pl.triggered||0)+' 次 · 命中 '+(pl.hits||0)+' 次</span></div>'
       +((pl.last||[]).length?'<div style="margin-top:14px">'+pl.last.map(r=>'<div class="kv"><span>'+esc(r.from)+' → '+esc(r.next)+'</span><b>'+(r.ok===null?'预加载中':r.ok?'已就绪':'失败')+'</b></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有预加载记录，播放一首后这里会显示。</p>')
       +'</div>';
 
     const dl=S.downloads||{};
-    h+='<div class="card"><h3><span class="bar"></span>下载缓存</h3><p class="hint">播放过的歌曲/章节后台下载到服务器本地，再播直接走本地文件，出声快、不重复拉上游。HLS 不缓存，超上限按最久未播自动清理。</p>'
+    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>下载缓存<span class="cardsub">'+(dl.count||0)+' 个文件 · 上限 '+(dl.maxMB||2048)+' MB</span></span></h3><p class="hint">播放过的歌曲/章节后台下载到服务器本地，再播直接走本地文件，出声快、不重复拉上游。HLS 不缓存，超上限按最久未播自动清理。</p>'
       +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="dlsw"'+(dl.enabled?' checked':'')+' onchange="saveDownloads()"><i></i></label>'
       +'<span>'+(dl.count||0)+' 个文件 · '+fmtB(dl.bytes||0)+(dl.downloading?' · 下载中 '+dl.downloading:'')+'</span></div>'
       +'<label class="fl">缓存上限（MB）</label><input id="dlmax" type="number" min="64" step="64" value="'+esc(dl.maxMB||2048)+'">'
@@ -388,9 +476,8 @@ async function render(){
       +((dl.recent||[]).length?'<div style="margin-top:14px">'+dl.recent.map(x=>'<div class="kv"><span>'+esc(x.title||x.id)+'</span><b>'+fmtB(x.size||0)+'</b></div>').join('')+'</div>':'')
       +'</div>';
     const bk=S.backup||{};
-    h+='<div class="card"><h3><span class="bar"></span>定时备份</h3><p class="hint">自动备份配置、账号、收藏、进度、歌单、统计与模块登录状态。备份含凭据，只存服务器本地，别外传。</p>'
-      +'<div class="switchrow"><label class="switch"><input type="checkbox" id="bksw"'+(bk.enabled!==false?' checked':'')+' onchange="saveBackup()"><i></i></label>'
-      +'<span class="lab">自动备份</span><span class="mut">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></div>'
+    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>定时备份<span class="cardsub">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></span><label class="switch" style="margin-left:auto" onclick="event.stopPropagation()"><input type="checkbox" id="bksw"'+(bk.enabled!==false?' checked':'')+' onchange="saveBackup()"><i></i></label></h3><p class="hint">自动备份配置、账号、收藏、进度、歌单、统计与模块登录状态。备份含凭据，只存服务器本地，别外传。</p>'
+      +'<div class="switchrow"><span class="lab">自动备份</span><span class="mut">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></div>'
       +(bk.lastError?'<p style="color:var(--bad);font-size:13px;margin:10px 0 0">上次备份失败：'+esc(bk.lastError)+'</p>':'')
       +'<div class="grid2"><div><label class="fl">间隔（小时）</label><input id="bkhours" type="number" min="1" max="720" value="'+esc(bk.intervalHours||24)+'"></div>'
       +'<div><label class="fl">保留份数</label><input id="bkkeep" type="number" min="1" max="30" value="'+esc(bk.keep||7)+'"></div></div>'
@@ -402,7 +489,7 @@ async function render(){
       +((bk.files||[]).length?bk.files.map(f=>'<div class="bkrow"><div class="meta"><b>'+esc(f.name)+'</b><small>'+new Date(f.at).toLocaleString()+' · '+fmtB(f.size||0)+'</small></div><div class="bkbtns"><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupDownload(this.dataset.name)">下载</button><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupRestore(this.dataset.name)">恢复</button><button class="danger" data-name="'+esc(f.name)+'" onclick="backupDelete(this.dataset.name)">删除</button></div></div>').join(''):'<p class="hint" style="margin:8px 0 0">还没有备份。</p>')
       +'</div>'
       +'</div>';
-    h+='<div class="card"><h3><span class="bar"></span>歌单导入 / 导出</h3><p class="hint">导出 JSON 或 M3U 都带条目信息，换一台 RexEmby 导入即可恢复歌单。导入时可以自己起歌单名字，留空就用文件里的名字；同名歌单会合并去重。</p>'
+    h+='<div class="seclabel">歌单</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>歌单导入 / 导出<span class="cardsub">'+((S.playlists||[]).length)+' 个歌单</span></span></h3><p class="hint">导出 JSON 或 M3U 都带条目信息，换一台 RexEmby 导入即可恢复歌单。导入时可以自己起歌单名字，留空就用文件里的名字；同名歌单会合并去重。</p>'
       +(((S.playlists||[]).length)?S.playlists.map(pl=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(pl.name)+'</b> · '+esc(pl.owner)+'</span><b>'+pl.count+' 首</b></div>').join(''):'<p class="hint">还没有用户歌单，在 Rex 里建「我喜欢」或播放列表后这里会显示。</p>')
       +'<div class="btnrow"><button class="act" data-format="json" onclick="exportPlaylists(this.dataset.format)">导出 JSON</button><button class="ghost" data-format="m3u" onclick="exportPlaylists(this.dataset.format)">导出 M3U</button></div>'
       +'<div class="subsec"><div class="st">导入歌单</div>'
@@ -411,7 +498,7 @@ async function render(){
       +'<label class="fl">或粘贴导出内容</label><textarea id="pltext" rows="5" placeholder="粘贴 JSON 或 M3U…"></textarea>'
       +'<div class="btnrow"><button class="act" onclick="importPlaylists()">导入歌单</button></div></div></div>';
     const mu=S.moduleUpdate||{};
-    h+='<div class="card"><h3><span class="bar"></span>模块更新（hub）</h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
+    h+='<div class="seclabel">模块包与更新</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>模块更新（hub）<span class="cardsub">上次 '+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</span></span></h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
       +'<div class="kv"><span>已加载模块</span><b>'+S.modules.map(m=>esc(m.title)+' '+esc(m.version)).join('、')+'</b></div>'
       +'<div class="kv"><span>上次检查</span><b>'+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</b></div>'
       +((mu.results||[]).length?mu.results.map(r=>'<div class="kv"><span>'+esc(r.id)+' '+esc(r.current)+(r.latest?' → '+esc(r.latest):'')+'</span><b>'+esc(r.status)+'</b></div>').join(''):'')
@@ -419,7 +506,7 @@ async function render(){
     const bd=S.bundle||{};
     const bdMods=bd.modules||[];
     const bdTime=bd.lastCheckAt?(()=>{const d=new Date(bd.lastCheckAt);return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')})():'未检查';
-    h+='<div class="card"><h3><span class="bar"></span>模块包</h3><p class="hint">'
+    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>模块包<span class="cardsub">'+esc(bd.version||'未接入')+(bdMods.length?' · '+bdMods.length+' 个模块':'')+'</span></span></h3><p class="hint">'
       +(bdMods.length?bdMods.length+' 个模块的加密包，安装即用、自动更新，更新失败保留旧版。':'作者模块的加密包，自动更新，更新失败保留旧版。在下方「高级」里填包地址和授权码接入，服务端只在内存运行，明文不落盘。')
       +'</p>'
       +'<div class="bdrow"><div class="lab">模块包版本</div><div class="val">'+esc(bd.version||'未接入')+'</div></div>'
@@ -437,15 +524,20 @@ async function render(){
       +'<button class="act" onclick="saveBundle()">保存配置</button></details></div>';
   }
   if(tab==='users'){
-    h+='<div class="two"><div class="card"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点账号标签可填入用户名改密。</p>'
-      +'<div class="users">'+S.users.map(u=>'<span style="display:inline-flex;gap:6px;align-items:center"><button type="button" class="userchip" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'+esc(u.name)+'</button><button type="button" class="danger userdel" style="display:none" onclick="delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button></span>').join('')+'</div>'
-      +'<label class="fl">用户名</label><input id="un" type="text">'
+    const defAdmin=!!(o.security&&o.security.defaultAdmin);
+    h+='<div class="two"><div class="card usercard"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点一行展开改密。</p>'
+      +'<div class="userrows">'+S.users.map(u=>'<div class="userrow" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span><div class="utx"><b>'+esc(u.name)+'</b><small>Emby · Subsonic · Audiobookshelf</small></div>'+((defAdmin||u.name==='admin')?'<span class="defcap">默认密码</span>':'')+'<button type="button" class="danger userdel" style="display:none" onclick="event.stopPropagation();delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button><span class="chev">›</span></div>').join('')+'</div>'
+      +'<button type="button" class="addrow" onclick="newUser()">＋ 新建播放账号</button>'
+      +'<div class="userform"><label class="fl">用户名</label><input id="un" type="text">'
       +'<label class="fl">密码（新建或改密）</label><input id="up" type="password">'
-      +'<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="act" onclick="saveUser()">保存账号</button><button type="button" class="ghost" onclick="newUser()">添加账号</button></div></div>'
-      +'<div class="card"><h3><span class="bar"></span>面板密码</h3><p class="hint">登录本管理台用的密码。</p>'
-      +'<label class="fl">当前面板密码</label><input id="pc" type="password">'
+      +'<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="act" onclick="saveUser()">保存账号</button><button type="button" class="ghost" onclick="newUser()">添加账号</button></div></div></div>'
+      +'<div class="card seccard"><h3><span class="bar"></span>管理台安全</h3>'
+      +'<div class="irow" style="cursor:pointer" onclick="toggleSec(this)"><div class="itx"><b>修改面板密码</b><small>登录本管理台用的密码</small></div><span class="chev" style="color:#C7C7CC;font-size:20px">›</span></div>'
+      +'<div class="secform"><label class="fl">当前面板密码</label><input id="pc" type="password">'
       +'<label class="fl">新面板密码</label><input id="pn" type="password">'
-      +'<button class="act" onclick="savePanelPw()">修改面板密码</button></div></div>';
+      +'<button class="act" onclick="savePanelPw()">修改面板密码</button></div>'
+      +'<div class="irow"><div class="itx"><b>登录保护</b><small>10 次失败后暂时锁定</small></div><span style="color:#248A3D;font-size:13px;font-weight:600">已开启</span></div>'
+      +'</div></div>';
   }
   if(tab==='logs'){
     h+='<div class="card"><h3><span class="bar"></span>最近请求</h3><p class="hint">客户端和播放器的接口调用记录，敏感参数已过滤。</p>'
@@ -506,16 +598,19 @@ async function render(){
 }
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()},10000);if(r.token)lsSet(r.token);render()}catch(e){alert(e===401?'登录失败：密码不对':'登录失败：'+(e&&e.message?e.message:e))}}
 async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
-function toggleParams(btn){const body=btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2)}
+function toggleParams(btn){const mod=btn.closest('.mod');const body=mod?mod.querySelector(':scope>.pbody'):btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2);const ch=mod&&mod.querySelector('.chevbtn');if(ch){ch.textContent=open?'⌄':'›';ch.setAttribute('aria-expanded',open)}}
+function toggleDetail(btn){const mod=btn.closest('.mod');const body=mod&&mod.querySelector(':scope>.pbody');if(!body)return;const open=body.classList.toggle('open');btn.textContent=open?'⌄':'›';btn.setAttribute('aria-expanded',open);const pt=mod.querySelector('.ptoggle');if(pt){pt.setAttribute('aria-expanded',open);pt.textContent=(open?'▾ ':'▸ ')+pt.textContent.slice(2)}}
+function toggleCardHead(el){el.closest('.card').classList.toggle('open')}
+function toggleSec(el){el.closest('.card').classList.toggle('open')}
 function togglePy(btn,id){const body=btn.nextElementSibling;const open=body.classList.toggle('open');PYOPEN[id]=open;btn.setAttribute('aria-expanded',open);const ch=btn.querySelector('.pychev');if(ch)ch.textContent=open?'▾':'▸'}
 function toggleDesc(btn){const lab=btn.closest('label');const d=lab&&lab.nextElementSibling&&lab.nextElementSibling.nextElementSibling;if(d&&d.classList.contains('d'))btn.setAttribute('aria-expanded',d.classList.toggle('open'))}
-function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
-function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.parentElement.querySelector('.userdel');if(d)d.style.display='';document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
+function newUser(){document.querySelectorAll('.userrow').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');const card=document.querySelector('.usercard');if(card)card.classList.add('formopen');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
+function pickUser(el){document.querySelectorAll('.userrow').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.querySelector('.userdel');if(d)d.style.display='';const card=document.querySelector('.usercard');if(card)card.classList.add('formopen');document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
 async function saveUser(){await api('/api/panel/user','POST',{name:document.getElementById('un').value,password:document.getElementById('up').value});alert('已保存');render()}
 async function renameModule(id){const mod=S.modules.find(m=>m.id===id);if(!mod)return;const name=prompt('给模块改个名字（留空恢复原名：'+(mod.originalTitle||mod.title)+'）',mod.title);if(name===null)return;try{const r=await api('/api/panel/module','POST',{id,title:name.trim()});if(r.error)return alert('改名失败：'+r.error);render()}catch(e){alert('改名失败：'+e.message)}}
-async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
+async function saveModule(id,silent){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
-  await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
+  await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});if(!silent)alert('已保存');render()}
 async function saveLoginCookies(mid){const lm=(((S.login||{}).modules||[]).find(m=>m.moduleId===mid))||{};const gp={};for(const p of lm.cookieParams||[]){const el=document.getElementById('gp-'+mid+'-'+p.name);gp[p.name]=el?el.value:''}try{const r=await api('/api/panel/module','POST',{id:mid,globalParams:gp});if(r.error)return alert('保存失败：'+r.error);alert('已保存');render()}catch(e){alert('保存失败：'+e.message)}}
 async function clearLoginParam(mid,name){if(!confirm('清除已保存的 '+name+'？清除后该平台恢复未登录。'))return;try{const r=await api('/api/panel/module','POST',{id:mid,clearParams:[name]});if(r.error)return alert('清除失败：'+r.error);alert('已清除');render()}catch(e){alert('清除失败：'+e.message)}}
 async function saveCkLogin(){try{const r=await api('/api/panel/ck-login','POST',{url:document.getElementById('ckloginurl').value.trim(),key:document.getElementById('ckloginkey').value.trim()});if(r.error)return alert('保存失败：'+r.error);document.getElementById('ckloginkey').value='';alert('已保存，再点扫码登录试试')}catch(e){alert('保存失败：'+e.message)}}
