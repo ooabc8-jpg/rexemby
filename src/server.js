@@ -6,10 +6,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.15';
+const APP_VERSION = '0.7.16';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
-const { RexModule } = require('./runtime');
+const { RexModule, PyModule } = require('./runtime');
 
 const ROOT = path.join(__dirname, '..');
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
@@ -88,9 +88,34 @@ const MODULE_FILES = {
 const modules = {};
 function loadModule(id, file) {
   config.modules[id] ||= { enabled: true, globalParams: {} };
-  modules[id] = new RexModule(path.join(ROOT, 'modules', file), { dataDir: DATA, globalParams: config.modules[id].globalParams });
+  const full = path.join(ROOT, 'modules', file);
+  modules[id] = /\.py$/i.test(file)
+    ? new PyModule(full, { dataDir: DATA, globalParams: config.modules[id].globalParams, title: config.pyTitles?.[id] || '' })
+    : new RexModule(full, { dataDir: DATA, globalParams: config.modules[id].globalParams });
   console.log('[rexemby] module loaded', id, modules[id].metadata.version);
   return modules[id];
+}
+// py 源失效检测：导入时自动测，面板可手动测，启动后+每天自动复测；
+// 结果存 config.pyHealth，面板模块卡显示可用/部分失效/已失效与逐步原因。
+config.pyHealth ||= {};
+let pyChecking = false;
+async function checkPyHealth(id) {
+  const mod = modules[id];
+  if (!mod?.isPy) return null;
+  const result = await mod.healthCheck();
+  config.pyHealth[id] = result;
+  if (result.status !== 'dead') cache.clear();
+  saveConfig();
+  console.log('[py-health]', id, result.status, result.summary);
+  return result;
+}
+async function checkAllPyHealth() {
+  if (pyChecking) return;
+  const ids = Object.keys(modules).filter(id => modules[id]?.isPy && config.modules[id]?.enabled !== false);
+  if (!ids.length) return;
+  pyChecking = true;
+  try { for (const id of ids) { try { await checkPyHealth(id); } catch (e) { console.error('[py-health]', id, e.message); } } }
+  finally { pyChecking = false; }
 }
 for (const [id, file] of Object.entries(MODULE_FILES)) {
   try { loadModule(id, file); } catch (e) { console.error('[rexemby] module load failed', id, e.message); }
@@ -3749,7 +3774,7 @@ async function panelApi(req, res, url, pathname) {
       login: loginState(),
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
-        custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id], bundle: bundleModuleIds.has(id),
+        custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id], bundle: bundleModuleIds.has(id), py: !!mod.isPy, health: mod.isPy ? (config.pyHealth?.[id] || null) : null,
         actions: panelActions(id, mod),
         enabled: config.modules[id]?.enabled !== false,
         globalParams: panelGlobalParams(id, mod, false),
@@ -4074,12 +4099,41 @@ async function panelApi(req, res, url, pathname) {
     const r = body.check ? await checkBundleUpdate() : { saved: true };
     return sendJson(res, 200, { ok: !r.error, ...r, bundle: bundleStatus() });
   }
+  if (pathname === '/api/panel/module/health' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (body.all) { await checkAllPyHealth(); return sendJson(res, 200, { ok: true, pyHealth: config.pyHealth }); }
+    if (!modules[body.id]?.isPy) return sendJson(res, 400, { error: '只有 py 源能做失效检测' });
+    const health = await checkPyHealth(body.id);
+    return sendJson(res, 200, { ok: true, health });
+  }
   if (pathname === '/api/panel/module/import' && req.method === 'POST') {
     const body = await readBody(req);
     const source = String(body.source || '');
     if (/^\s*(?:\/\/\s*)?REXENC\b/i.test(source)) return sendJson(res, 400, { error: '这是 REXENC 加密模块，只能在 Rex 内使用；RexEmby 不解密，请用作者授权的解密服务包（媒体库页「加密包」）或明文版' });
-    if (!source.includes('WidgetMetadata')) return sendJson(res, 400, { error: '源码里没有 WidgetMetadata，不是 Rex 模块' });
     if (source.length > 5 * 1024 * 1024) return sendJson(res, 400, { error: '模块过大（>5MB）' });
+    // TVBox Python 爬虫源：文件名 .py 或源码里有 Spider 类 + homeContent
+    const rawName = String(body.filename || '').trim();
+    const isPy = /\.py$/i.test(rawName) || (/class\s+Spider\b/.test(source) && /def\s+homeContent\b/.test(source) && !source.includes('WidgetMetadata'));
+    if (isPy) {
+      if (!/class\s+Spider\b/.test(source)) return sendJson(res, 400, { error: 'py 源里没有 Spider 类，不是 TVBox 爬虫源' });
+      const stem = (rawName.replace(/\.py$/i, '') || 'py-source').replace(/[^A-Za-z0-9._\u4e00-\u9fff-]+/g, '-');
+      const filename = stem + '.py';
+      const dest = path.join(ROOT, 'modules', filename);
+      fs.mkdirSync(path.join(ROOT, 'modules'), { recursive: true });
+      fs.writeFileSync(dest + '.tmp', source); fs.renameSync(dest + '.tmp', dest);
+      const probe = new PyModule(dest, { dataDir: DATA, globalParams: {}, title: stem });
+      const id = probe.id;
+      config.customModules ||= {}; config.customModules[id] = filename;
+      config.pyTitles ||= {}; config.pyTitles[id] = stem;
+      config.modules[id] ||= { enabled: true, globalParams: {} };
+      const mod = loadModule(id, filename);
+      saveConfig(); cache.clear();
+      // 导入即做失效检测，导入完就知道能不能用（最长约 3 分钟，面板请求已放宽超时）
+      let health = null;
+      try { health = await checkPyHealth(id); } catch (e) { health = { status: 'dead', summary: '检测失败：' + e.message, checkedAt: Date.now(), steps: [] }; config.pyHealth[id] = health; saveConfig(); }
+      return sendJson(res, 200, { ok: true, id, title: mod.metadata.title, version: mod.metadata.version, py: true, health });
+    }
+    if (!source.includes('WidgetMetadata')) return sendJson(res, 400, { error: '源码里没有 WidgetMetadata，不是 Rex 模块；py 源请把文件名填成 xxx.py' });
     try { new vm.Script(source); } catch (e) { return sendJson(res, 400, { error: '语法错误: ' + e.message }); }
     let filename = String(body.filename || '').trim().replace(/[^A-Za-z0-9._-]/g, '');
     if (!filename.endsWith('.js')) filename = (filename || 'custom-module') + '.js';
@@ -4109,6 +4163,8 @@ async function panelApi(req, res, url, pathname) {
     const file = config.customModules?.[body.id];
     if (!file) return sendJson(res, 400, { error: bundleModuleIds.has(body.id) ? '加密包模块由包更新管理，清空加密包配置后重启即移除' : '只能删除导入的模块' });
     delete config.customModules[body.id];
+    if (config.pyHealth) delete config.pyHealth[body.id];
+    if (config.pyTitles) delete config.pyTitles[body.id];
     delete modules[body.id];
     delete config.modules[body.id];
     try { fs.unlinkSync(path.join(ROOT, 'modules', file)); } catch { /* ignore */ }
@@ -4452,6 +4508,14 @@ async function render(){
     h+='<div class="mods">'+S.modules.map((mod,i)=>{
       let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b>'+esc(mod.title)+'</b><span>'+esc(mod.id)+' · v'+esc(mod.version)+'</span></div>'
         +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+'><i></i></label></div>';
+      if(mod.py){
+        const hh=mod.health||null;
+        const badge=!hh?'<span style="color:#8a8fa8">● 未检测</span>':hh.status==='ok'?'<span style="color:#0da678">● 可用</span>':hh.status==='degraded'?'<span style="color:#e8890c">● 部分失效</span>':'<span style="color:#e5486c">● 已失效</span>';
+        c+='<div style="margin-top:10px;font-size:13px;line-height:1.7"><b>py 源检测</b> '+badge
+          +(hh?'<span style="color:var(--mut)"> · '+new Date(hh.checkedAt).toLocaleString()+'</span><br><span style="color:var(--mut)">'+esc(hh.summary||'')+'</span>':'<span style="color:var(--mut)"> · 导入时自动测，也可手动测</span>')
+          +((hh&&hh.steps&&hh.steps.length)?'<br>'+hh.steps.map(st=>'<span style="color:'+(st.ok?'#0da678':'#e5486c')+'">'+(st.ok?'✓':'✗')+'</span> '+esc(st.name)+'<span style="color:var(--mut)"> '+esc(st.detail||'')+'</span>').join('<br>'):'')
+          +'<br><button type="button" class="ghost" style="margin-top:8px" onclick="checkPy(\\''+mod.id+'\\')">检测能不能用</button></div>';
+      }
       {
         c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
         for(const p of mod.globalParams){
@@ -4470,10 +4534,11 @@ async function render(){
       return c;
     }).join('')+'</div>';
     h+=loginSectionHtml();
-    h+='<div class="card"><h3><span class="bar"></span>导入自备模块</h3><p class="hint">粘贴 Forward / Rex 格式模块源码，导入后其入口会出现在媒体库列表中。</p>'
-      +'<label class="fl">文件名（可选）</label><input id="impname" type="text" placeholder="my-module.js">'
+    h+='<div class="card"><h3><span class="bar"></span>导入自备模块 / py 源</h3><p class="hint">粘贴 Forward / Rex 模块源码，或 TVBox Python 爬虫源（.py）。py 源导入后自动做失效检测：分类、列表、章节、播放逐项测，卡片上显示可用 / 部分失效 / 已失效，之后每天自动复测。只导入自己信任的源。</p>'
+      +'<label class="fl">选文件（.js / .py）</label><input id="impfile" type="file" accept=".js,.py" onchange="loadImportFile()">'
+      +'<label class="fl">文件名（可选，py 源填 xxx.py）</label><input id="impname" type="text" placeholder="my-module.js 或 听书源.py">'
       +'<label class="fl">模块源码</label><textarea id="impsrc" rows="8" placeholder="粘贴模块源码…"></textarea>'
-      +'<button class="act" onclick="importModule()">导入模块</button></div>';
+      +'<div class="btnrow"><button class="act" onclick="importModule()">导入模块</button><button class="ghost" onclick="checkAllPy()">检测全部 py 源</button></div></div>';
   }
   if(tab==='library'){
     const c=S.cache||{cats:{}},cats=c.cats||{};
@@ -4662,7 +4727,10 @@ async function setPreload(enabled){await api('/api/panel/preload','POST',{enable
 async function saveBundle(){try{const r=await api('/api/panel/bundle','POST',{md5Url:document.getElementById('bdmd5').value.trim(),encUrl:document.getElementById('bdenc').value.trim(),decryptUrl:document.getElementById('bddec').value.trim()},30000);alert(r.error?'保存失败：'+r.error:'已保存配置');render()}catch(e){alert('保存失败：'+e.message)}}
 async function checkBundle(){const btn=document.getElementById('bdcheckbtn');if(btn){btn.disabled=true;btn.textContent='检查中…'}try{const r=await api('/api/panel/bundle','POST',{check:true},90000);alert(r.error?'模块包更新失败，保留旧版：'+r.error:r.skipped==='not-configured'?'还没填包地址，在「高级」里填 bundle.md5 和解密服务地址':r.skipped==='checking'?'正在检查中':r.upToDate?'已是最新版本':'模块包已更新到 '+(r.version||'新版'))}catch(e){alert('检查失败：'+e.message)}render()}
 async function checkModuleUpdate(){const r=await api('/api/panel/modules/check-update','POST',{});alert(r.error?'检查失败：'+r.error:'检查完成');render()}
-async function importModule(){const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value});alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+' v'+r.version);render()}
+async function loadImportFile(){const f=document.getElementById('impfile').files[0];if(!f)return;document.getElementById('impname').value=f.name;document.getElementById('impsrc').value=await f.text()}
+async function importModule(){const btn=event&&event.target;if(btn){btn.disabled=true;btn.textContent='导入并检测中…'}try{const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value},240000);alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+(r.health?'\\n检测结果：'+r.health.summary:''))}catch(e){alert('导入失败：'+e.message)}render()}
+async function checkPy(id){try{const r=await api('/api/panel/module/health','POST',{id},240000);alert(r.error?'检测失败：'+r.error:'检测结果：'+r.health.summary)}catch(e){alert('检测失败：'+e.message)}render()}
+async function checkAllPy(){try{const r=await api('/api/panel/module/health','POST',{all:true},600000);alert(r.error?'检测失败：'+r.error:'全部 py 源检测完成，看模块卡片状态')}catch(e){alert('检测失败：'+e.message)}render()}
 async function delModule(id){if(!confirm('删除这个导入模块？'))return;const r=await api('/api/panel/module/delete','POST',{id});alert(r.error?'删除失败：'+r.error:'已删除');render()}
 async function delUser(id,name){if(!confirm('删除账号 '+name+'？'))return;const r=await api('/api/panel/user/delete','POST',{id,name});alert(r.error?'删除失败：'+r.error:'已删除');render()}
 
@@ -4713,6 +4781,9 @@ server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST
   setInterval(() => { pruneCache(); pruneRegistry(); }, 3600 * 1000).unref?.();
   setTimeout(() => maybeScheduledBackup().catch(() => {}), 30000).unref?.();
   setInterval(() => maybeScheduledBackup().catch(() => {}), 3600 * 1000).unref?.();
+  // py 源失效检测：启动 20 秒后测一遍，之后每天复测（结果看面板模块卡）
+  setTimeout(() => checkAllPyHealth().catch(() => {}), 20000).unref?.();
+  setInterval(() => checkAllPyHealth().catch(() => {}), 24 * 3600 * 1000).unref?.();
 });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   console.log('[rexemby] ' + sig + ', shutting down');

@@ -1,4 +1,6 @@
 FROM node:22-alpine
+# py 爬虫源兼容层需要 python3 + requests + bs4
+RUN apk add --no-cache python3 py3-requests py3-beautifulsoup4
 WORKDIR /app
 COPY package.json ./
 COPY src ./src

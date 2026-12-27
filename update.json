@@ -1,5 +1,5 @@
 {
-  "version": "0.7.15",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.15/rexemby-v0.7.15.tgz",
-  "notes": "导入歌单可自己起名字，定时备份区排版整理。"
+  "version": "0.7.16",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.16/rexemby-v0.7.16.tgz",
+  "notes": "TVBox py 爬虫源兼容，导入自动失效检测，面板显示可用/部分失效/已失效。"
 }
