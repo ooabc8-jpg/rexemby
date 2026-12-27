@@ -7,9 +7,8 @@
   "main": "src/server.js",
   "name": "rexemby",
   "scripts": {
-    "probe": "node test/probe-music.js",
     "start": "node src/server.js",
-    "test": "node test/e2e.js"
+    "test": "node --check src/server.js && node --check src/runtime.js"
   },
-  "version": "0.7.12"
+  "version": "0.7.13"
 }

@@ -272,6 +272,12 @@ class RexModule {
 
   async loadDetail(link) { return this.call('loadDetail', link); }
 
+  async loadSubtitle(params) {
+    // 歌词入口（type:subtitle）：模块没实现就返回空，不报错
+    if (typeof this.ctx.loadSubtitle !== 'function') return [];
+    return this.call('loadSubtitle', this.assembleParams(null, params || {}), 30000);
+  }
+
   async loadResource(params) {
     // Rex 宿主按 type:stream 入口调用 loadResource，参数为条目上下文（字符串字段）
     return this.call('loadResource', params);

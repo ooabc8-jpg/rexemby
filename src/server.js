@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.12';
+const APP_VERSION = '0.7.13';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -55,6 +55,26 @@ if (!panelPassword) {
 }
 saveConfig();
 const TOKEN_SECRET = config.tokenSecret || (config.tokenSecret = crypto.randomBytes(32).toString('hex'), saveConfig(), config.tokenSecret);
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a ?? '')), bb = Buffer.from(String(b ?? ''));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+// 登录失败限流：同一 IP 5 分钟内失败 10 次后拒绝（面板/Emby 登录共用，成功清零）
+const loginFails = new Map();
+function loginBlocked(req) {
+  const ip = req.socket?.remoteAddress || '?';
+  const rec = loginFails.get(ip);
+  return !!(rec && rec.count >= 10 && Date.now() - rec.first < 5 * 60 * 1000);
+}
+function loginFailed(req) {
+  const ip = req.socket?.remoteAddress || '?';
+  const rec = loginFails.get(ip);
+  if (!rec || Date.now() - rec.first > 5 * 60 * 1000) loginFails.set(ip, { count: 1, first: Date.now() });
+  else rec.count++;
+  if (loginFails.size > 1000) loginFails.clear();
+}
+function loginSucceeded(req) { loginFails.delete(req.socket?.remoteAddress || '?'); }
+
 
 // ---------- 模块 ----------
 // 夏恩自有模块（xiaen.*）不内置明文，改走加密包内存加载（见下方 bundle）；
@@ -328,6 +348,19 @@ let registry = {};
 try { registry = JSON.parse(fs.readFileSync(ITEMS_FILE, 'utf8')); } catch { registry = {}; }
 // 注册表可达数 MB：异步落盘 + 强合并，避免每次浏览都同步 stringify+写盘卡住面板
 const saveRegistry = makeSaver(ITEMS_FILE, () => registry, { minDelay: 15000, maxDelay: 60000 }); // 注册表数 MB，频繁 stringify 会卡死 NAS 事件循环（点开有声书超时为空）
+// 注册表封顶：超过 12 万条时淘汰最旧的非收藏/非进度/非歌单条目，避免 items.json 无限涨拖慢落盘
+function pruneRegistry(limit = 120000) {
+  const ids = Object.keys(registry);
+  if (ids.length <= limit) return 0;
+  const keep = new Set();
+  for (const perUser of Object.values(userData || {})) for (const [id, d] of Object.entries(perUser || {})) if (d.favorite || Number(d.position || 0) > 0) keep.add(id);
+  for (const pl of config.playlists || []) for (const id of pl.songIds || []) keep.add(String(id).split('~')[0]);
+  const candidates = ids.filter(id => !keep.has(id) && !registry[id].entryId).sort((a, b) => (registry[a].at || 0) - (registry[b].at || 0));
+  let removed = 0;
+  for (const id of candidates) { if (Object.keys(registry).length <= limit) break; delete registry[id]; removed++; }
+  if (removed) { saveRegistry(); console.log('[registry] pruned', removed, 'old items'); }
+  return removed;
+}
 const sha = s => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 24);
 function registerItem(moduleId, libraryId, raw, parentId) {
   const link = String(raw.link || raw.id || '');
@@ -476,6 +509,7 @@ function mediaSource(rec, serverUrl, token, resolved) {
 const cache = new Map();
 const inflight = new Map();
 const cacheStats = { hits: 0, misses: 0, byCat: {} };
+function pruneCache() { const now = Date.now(); for (const [k, v] of cache) if (v.exp && v.exp < now) cache.delete(k); }
 function cacheCat(key) {
   if (key.startsWith('res:')) return 'resource';
   if (key.startsWith('detail:')) return 'detail';
@@ -525,7 +559,9 @@ async function cached(key, ttlMs, fn) {
     if (Array.isArray(value) && !value.length && !key.startsWith('res:')) return value;
     // 只估算大小，不对大列表做 JSON.stringify（同步 CPU 会卡事件循环）
     const bytes = Array.isArray(value) ? value.length * 512 : (value && typeof value === 'object' ? Object.keys(value).length * 256 : 128);
-    cache.set(key, { at: Date.now(), value, bytes });
+    cache.set(key, { at: Date.now(), exp: Date.now() + ttlMs, value, bytes });
+    // 缓存条数封顶：浏览量大时旧条目按插入顺序淘汰，避免内存无限涨
+    while (cache.size > 2000) cache.delete(cache.keys().next().value);
     return value;
   })();
   inflight.set(key, p);
@@ -544,11 +580,12 @@ function entryGroup(entryId) {
   if (/album|ampick|blrow|blhot|blcomp|blnew|blorig|blcover|blperf|blvocal|bllive|blmv|blcomm/i.test(entryId)) return 'platform';
   return 'genre';
 }
-const MUSIC_FOLDERS = [
-  ...musicEntries().map((e, i) => ({ id: i + 2, name: e.title, entryId: e.id })),
-  { id: 1, name: '全部音乐', group: null },
-];
 function musicFolders() {
+  // 动态生成：xiaen.music 由加密包异步加载，启动时算好的静态表会缺 58 个分区
+  const MUSIC_FOLDERS = [
+    ...musicEntries().map((e, i) => ({ id: i + 2, name: e.title, entryId: e.id })),
+    { id: 1, name: '全部音乐', group: null },
+  ];
   const combos = (config.comboLibraries || []).filter(c => comboCollectionType(c.entries || []) === 'music')
     .map(c => ({ id: 10000 + parseInt(sha(c.id).slice(0, 6), 16) % 80000, name: c.name, comboId: c.id }));
   const customs = Object.keys(config.customModules || {}).filter(id => modules[id]?.metadata?.contentType === 'music')
@@ -1188,12 +1225,14 @@ function sendJson(res, code, obj) {
 }
 function readBody(req) {
   return new Promise(resolve => {
-    const chunks = [];
-    req.on('data', c => chunks.push(c));
+    const chunks = []; let total = 0, tooBig = false;
+    req.on('data', c => { total += c.length; if (total > 16 * 1024 * 1024) { tooBig = true; chunks.length = 0; } else if (!tooBig) chunks.push(c); });
     req.on('end', () => {
+      if (tooBig) return resolve({});
       const text = Buffer.concat(chunks).toString('utf8');
       try { resolve(JSON.parse(text)); } catch { resolve(Object.fromEntries(new URLSearchParams(text))); }
     });
+    req.on('error', () => resolve({}));
   });
 }
 const sign = userId => userId + '.' + crypto.createHmac('sha256', TOKEN_SECRET).update(userId).digest('hex').slice(0, 32);
@@ -1204,7 +1243,7 @@ function authUser(req, url) {
   if (m) token = m[1];
   if (!token) return null;
   const userId = token.split('.')[0];
-  if (sign(userId) !== token) return null;
+  if (!safeEqual(sign(userId), token)) return null;
   return config.users.find(u => u.id === userId) || null;
 }
 function publicUser(u) {
@@ -1228,9 +1267,14 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname.replace(/^\/emby(?=\/)/, '');
   const serverUrl = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;
   try {
+    if (pathname === '/healthz') {
+      return sendJson(res, 200, { ok: true, version: APP_VERSION, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+        modules: Object.keys(modules).length, bundleModules: bundleModuleIds.size });
+    }
     // 面板
     if (pathname === '/panel' || pathname === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
       return res.end(panelHtml());
     }
     if (pathname === '/api/module-kv') return moduleKv(req, res, url);
@@ -1243,9 +1287,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/System/Ping') { res.writeHead(200); return res.end('RexEmby'); }
     if (pathname === '/Users/AuthenticateByName' && req.method === 'POST') {
+      if (loginBlocked(req)) return sendJson(res, 429, { error: 'too many failed logins, try later' });
       const body = await readBody(req);
-      const user = config.users.find(u => u.name === body.Username && u.password === (body.Pw ?? body.Password ?? ''));
-      if (!user) return sendJson(res, 401, { error: 'invalid username or password' });
+      const user = config.users.find(u => u.name === body.Username && safeEqual(u.password, body.Pw ?? body.Password ?? ''));
+      if (!user) { loginFailed(req); return sendJson(res, 401, { error: 'invalid username or password' }); }
+      loginSucceeded(req);
       return sendJson(res, 200, { User: publicUser(user), AccessToken: sign(user.id), ServerId: SERVER_ID, SessionInfo: { Id: 'sess-' + user.id, UserId: user.id, ServerId: SERVER_ID } });
     }
     if (pathname === '/Users/Public') return sendJson(res, 200, config.users.map(publicUser));
@@ -1395,8 +1441,36 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(204); return res.end();
     }
     if (pathname === '/Sessions/Capabilities' || pathname === '/Sessions/Capabilities/Full') { res.writeHead(204); return res.end(); }
-    if (pathname === '/Artists' || pathname === '/Artists/AlbumArtists' || pathname === '/MusicGenres' || pathname === '/Genres') {
-      return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
+    if ((m = pathname.match(/^\/(?:Audio|Items)\/([^/]+)\/Lyrics$/))) {
+      const rec = registry[m[1]];
+      if (!rec) return sendJson(res, 404, { error: 'item not found' });
+      const ly = await fetchLyrics(rec);
+      if (!ly.lines.length) return sendJson(res, 404, { error: 'no lyrics' });
+      return sendJson(res, 200, {
+        Metadata: { Artist: ly.artist, Album: ly.album, Title: ly.title, IsSynced: ly.synced },
+        Lyrics: ly.lines.map(l => ({ Text: l.text, Start: l.startMs == null ? undefined : Math.round(l.startMs * 10000) })),
+      });
+    }
+    if (pathname === '/Artists' || pathname === '/Artists/AlbumArtists') {
+      const map = new Map();
+      for (const rec of Object.values(registry)) {
+        for (const pp of rec.raw?.peoples || []) {
+          const name = clean(pp.title || pp.name); if (!name || map.has(name)) continue;
+          map.set(name, { Name: name, ServerId: SERVER_ID, Id: artistIdOf(name), Type: 'MusicArtist', IsFolder: true,
+            ImageTags: { Primary: sha(posterOf(rec.raw || {}) || name).slice(0, 12) }, UserData: { IsFavorite: false } });
+        }
+      }
+      const items = [...map.values()].sort((a, b) => a.Name.localeCompare(b.Name, 'zh'));
+      const start = Number(url.searchParams.get('StartIndex') || 0), limit = Number(url.searchParams.get('Limit') || 200);
+      return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
+    }
+    if (pathname === '/MusicGenres' || pathname === '/Genres') {
+      const lib = baseLibraries()[0];
+      const items = libraryRootItems(lib, user.id)
+        .filter(e => classifyEntry(registry[e.Id]?.entryId || '') === 'genre')
+        .map(e => ({ Name: e.Name, ServerId: SERVER_ID, Id: e.Id, Type: 'MusicGenre', IsFolder: true,
+          ImageTags: e.ImageTags, UserData: { IsFavorite: false } }));
+      return sendJson(res, 200, { Items: items, TotalRecordCount: items.length });
     }
     if ((m = pathname.match(/^\/Items\/([^/]+)\/Images\//))) {
       const rec = registry[m[1]];
@@ -1413,6 +1487,68 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) sendJson(res, 500, { error: e.message });
   }
 });
+
+// ---------- 歌词（模块 loadSubtitle -> LRC 解析）----------
+function parseLrc(text) {
+  const lines = []; let offset = 0;
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const off = rawLine.match(/^\[offset:([+-]?\d+)\]/i);
+    if (off) { offset = Number(off[1]) || 0; continue; }
+    const stamps = [...rawLine.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    const txt = rawLine.replace(/\[[^\]]*\]/g, '').trim();
+    if (!txt) continue;
+    if (!stamps.length) { if (!/^\[(ti|ar|al|by|re|ve):/i.test(rawLine)) lines.push({ startMs: null, text: txt }); continue; }
+    for (const st of stamps) {
+      const frac = st[3] ? Number(st[3].padEnd(3, '0').slice(0, 3)) : 0;
+      lines.push({ startMs: Math.max(0, (Number(st[1]) * 60 + Number(st[2])) * 1000 + frac - offset), text: txt });
+    }
+  }
+  lines.sort((a, b) => (a.startMs ?? 1e15) - (b.startMs ?? 1e15));
+  return lines;
+}
+async function fetchLyrics(rec) {
+  const raw = rec.raw || {};
+  const title = clean(raw.title || raw.name), album = clean(raw.albumName) || rec.parentTitle || '';
+  const artist = clean((raw.peoples || [])[0]?.title || (raw.peoples || [])[0]?.name || raw.singer || raw.artist || '');
+  const empty = { title, album, artist, synced: false, lines: [] };
+  if (!rec || rec.entryId) return empty;
+  try {
+    return await cached('lyrics:' + rec.id, 6 * 3600 * 1000, async () => {
+      const mod = enabledModule(rec.moduleId);
+      let tracks = [];
+      if (mod && typeof mod.loadSubtitle === 'function') {
+        try {
+          tracks = await withTimeout(mod.loadSubtitle({
+            id: String(raw.id || ''), type: 'other', seriesName: String(rec.parentTitle || ''),
+            episodeName: title, link: String(rec.link || ''), season: '1', episode: String(raw.episode || 1),
+          }), 20000, 'loadSubtitle');
+        } catch (e) { console.error('[lyrics]', rec.moduleId, e.message); }
+      }
+      let track = (Array.isArray(tracks) ? tracks : []).find(t => t && (t.url || t.data));
+      if (!track) {
+        // 兜底：取址结果里挂的歌词轨（部分模块只在 loadResource 里带）
+        try {
+          const resolved = await resolveResource(rec);
+          track = [...(resolved.subtitles || []), ...(resolved.externalSubtitles || []), ...(resolved.subtitleTracks || [])]
+            .find(t => t && (t.url || t.data));
+        } catch { /* 取址失败就无歌词 */ }
+      }
+      if (!track) return empty;
+      let text = '';
+      const u = String(track.url || '');
+      if (u.startsWith('data:')) {
+        const comma = u.indexOf(',');
+        text = /;base64/i.test(u.slice(0, comma)) ? Buffer.from(u.slice(comma + 1), 'base64').toString('utf8') : decodeURIComponent(u.slice(comma + 1));
+      } else if (/^https?:\/\//.test(u)) {
+        const resp = await fetch(u, { headers: track.customHeaders || {}, signal: AbortSignal.timeout(10000) });
+        if (!resp.ok) return empty;
+        text = (await resp.text()).slice(0, 512 * 1024);
+      }
+      const lines = parseLrc(text);
+      return { title, album, artist, synced: lines.some(l => l.startMs != null), lines };
+    }).then(ly => { if (!ly.lines.length) cache.delete('lyrics:' + rec.id); return ly; });
+  } catch { return empty; }
+}
 
 // ---------- OpenSubsonic (/rest/*) ----------
 function subAuth(url) {
@@ -2076,7 +2212,24 @@ async function subsonicApi(req, res, url, pathname) {
         if (!rec) return subErr(res, 70, 'Song not found');
         return streamResource(req, res, rec);
       }
-      case 'getLyricsBySongId': return subJson(res, { lyricsList: { structuredLyrics: [] } });
+      case 'getLyricsBySongId': {
+        const rec = registry[q.get('id') || ''];
+        if (!rec) return subJson(res, { lyricsList: { structuredLyrics: [] } });
+        const ly = await fetchLyrics(rec);
+        if (!ly.lines.length) return subJson(res, { lyricsList: { structuredLyrics: [] } });
+        return subJson(res, { lyricsList: { structuredLyrics: [{
+          displayArtist: ly.artist, displayTitle: ly.title, lang: 'zh', synced: ly.synced,
+          line: ly.lines.map(l => ({ ...(l.startMs == null ? {} : { start: l.startMs }), value: l.text })),
+        }] } });
+      }
+      case 'getLyrics': {
+        const wantTitle = clean(q.get('title') || ''), wantArtist = clean(q.get('artist') || '');
+        const rec = Object.values(registry).find(r => !r.entryId && clean(r.raw?.title || r.raw?.name) === wantTitle
+          && (!wantArtist || clean((r.raw?.peoples || [])[0]?.title || r.raw?.singer || '').includes(wantArtist)));
+        if (!rec) return subJson(res, { lyrics: {} });
+        const ly = await fetchLyrics(rec);
+        return subJson(res, { lyrics: { artist: ly.artist, title: ly.title, value: ly.lines.map(l => l.text).join('\n') } });
+      }
       case 'getPlayQueue': {
         const pq = (config.playQueues || {})[user.id] || {};
         const entry = (pq.ids || []).map(id => registry[String(id).split('~')[0]]).filter(Boolean).map(r => subSong(r, user.id));
@@ -3186,7 +3339,7 @@ function panelAuthed(req) {
   const cookie = req.headers.cookie || '';
   const m = cookie.match(/panel=([^;]+)/);
   const v = (req.headers['x-panel-token'] || (m && m[1]) || '');
-  return v === crypto.createHmac('sha256', TOKEN_SECRET).update('panel').digest('hex').slice(0, 32);
+  return safeEqual(v, crypto.createHmac('sha256', TOKEN_SECRET).update('panel').digest('hex').slice(0, 32));
 }
 // 登录页回调：Rex 里登录页成功后跳 rex://module-kv 把凭据写进模块 storage；
 // 面板打开登录页时把 callback 换成这里（带一次性令牌），凭据直接写进服务端模块 storage。
@@ -3211,8 +3364,10 @@ function moduleKv(req, res, url) {
 
 async function panelApi(req, res, url, pathname) {
   if (pathname === '/api/panel/login' && req.method === 'POST') {
+    if (loginBlocked(req)) return sendJson(res, 429, { error: 'too many failed logins, try later' });
     const body = await readBody(req);
-    if (String(body.password||'').trim() !== panelPassword) return sendJson(res, 401, { error: 'bad password' });
+    if (!safeEqual(String(body.password||'').trim(), panelPassword)) { loginFailed(req); return sendJson(res, 401, { error: 'bad password' }); }
+    loginSucceeded(req);
     const v = crypto.createHmac('sha256', TOKEN_SECRET).update('panel').digest('hex').slice(0, 32);
     res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': `panel=${v}; Path=/; HttpOnly; SameSite=Lax` });
     return res.end(JSON.stringify({ ok: true, token: v }));
@@ -3372,7 +3527,7 @@ async function panelApi(req, res, url, pathname) {
   }
   if (pathname === '/api/panel/password' && req.method === 'POST') {
     const body = await readBody(req);
-    if (String(body.current||'').trim() !== panelPassword) return sendJson(res, 401, { error: 'current password wrong' });
+    if (!safeEqual(String(body.current||'').trim(), panelPassword)) return sendJson(res, 401, { error: 'current password wrong' });
     if (!body.next || String(body.next).length < 4) return sendJson(res, 400, { error: 'new password too short' });
     panelPassword = String(body.next);
     config.panelPassword = panelPassword;
@@ -4051,4 +4206,11 @@ server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST
   setInterval(() => { ensureHubModules(true).catch(() => {}); checkBundleUpdate().catch(() => {}); }, 6 * 3600 * 1000).unref?.();
   setTimeout(() => refreshUpdateCheck().catch(() => {}), 3000).unref?.();
   setInterval(() => refreshUpdateCheck().catch(() => {}), 3600 * 1000).unref?.();
+  setTimeout(() => pruneRegistry(), 30000).unref?.();
+  setInterval(() => { pruneCache(); pruneRegistry(); }, 3600 * 1000).unref?.();
+});
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
+  console.log('[rexemby] ' + sig + ', shutting down');
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref?.();
 });

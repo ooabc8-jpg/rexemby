@@ -10,7 +10,7 @@ Rex 音频模块转 Emby / Navidrome (OpenSubsonic) / Audiobookshelf 服务端�
 - 有声书：番茄畅听、喜马拉雅、听友FM、悦听吧、275听书、猫耳FM，每平台一排，分类、继续收听
 - 播客：xn·播客（Apple Podcasts 目录 + RSS 单集）
 - 三接口同一地址：Emby、Navidrome Subsonic、Audiobookshelf
-- 播放：取址缓存、下一首 / 下一集预加载、连播、封面缓存、收藏、播放进度
+- 播放：取址缓存、下一首 / 下一集预加载、连播、封面缓存、收藏、播放进度、同步歌词（Subsonic / Emby 歌词接口）
 - 面板：模块管理、组合建库、账号登录、缓存统计、播放诊断、日志、在线更新
 - 模块走加密包自动更新，失败保留旧版；面板一键更新
 
@@ -75,6 +75,10 @@ Cookie 和登录凭据只存本地 `data/config.json`（0600），面板不回�
 
 其他客户端也能连：Emby 官方端、Symfonium（Emby 音乐库）、任意 Subsonic 客户端、Audiobookshelf 官方端。
 
+## 健康检查
+
+`GET /healthz` 返回版本、运行时长与模块加载数，Docker / Compose 已配 healthcheck。
+
 ## 常见问题
 
 - **面板打不开**：确认容器在跑 `docker ps`，端口没被占，防火墙放行。
@@ -90,7 +94,6 @@ Cookie 和登录凭据只存本地 `data/config.json`（0600），面板不回�
 ## 已知限制
 
 - 无转码，只 DirectPlay，源是什么格式客户端就得能解什么（FLAC 需客户端支持）
-- 歌词接口未接
 - 多用户共用同一份模块配置（Cookie 等）
 
 ## License
