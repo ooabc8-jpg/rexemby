@@ -274,7 +274,14 @@ async function checkBundleUpdate() {
   } finally { bundleChecking = false; }
 }
 
-function moduleIcon(id) { const m = modules[id]?.metadata || {}; return String(m.icon || m.iconurl || m.iconUrl || '').trim(); }
+// 官方应用图标（App Store 官方图标）：能换官方的模块优先用官方，其余用模块自带图标
+const OFFICIAL_MODULE_ICONS = {
+  'xiaen.fanqiechangting': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/52/b5/c9/52b5c939-bbc6-1d3b-8d9b-671b28459ea0/AppIcon-0-0-1x_U007ephone-0-6-0-85-220.png/256x256bb.jpg',
+  'xiaen.ximalaya': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/b4/02/68/b40268df-ab7d-8a16-b13a-b1d356c3f067/AppIcon-0-0-1x_U007emarketing-0-8-0-sRGB-85-220.png/256x256bb.jpg',
+  'forward.missevan.audio': 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/85/d5/b8/85d5b8ea-a175-41bc-99d6-9cd2ef528c15/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/256x256bb.jpg',
+  'xiaen.podcast': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/5c/81/5a/5c815a55-9527-cd1d-447e-0ae63055a66b/podcastsCalistoga-0-0-1x_U007epad-0-1-0-85-220.png/256x256bb.jpg',
+};
+function moduleIcon(id) { if (OFFICIAL_MODULE_ICONS[id]) return OFFICIAL_MODULE_ICONS[id]; const m = modules[id]?.metadata || {}; return String(m.icon || m.iconurl || m.iconUrl || '').trim(); }
 function musicEntries() {
   const mod = modules['xiaen.music'];
   return (mod?.metadata.modules || []).filter(e => e.type !== 'stream' && e.type !== 'subtitle');
