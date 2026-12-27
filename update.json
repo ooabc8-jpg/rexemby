@@ -1,5 +1,5 @@
 {
-  "version": "0.7.8",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.8/rexemby-v0.7.8.tgz",
-  "notes": "模块包地址内置默认显示在输入框（部署机 bundle-defaults.json/环境变量提供，不进公开代码）；xiaen 模块去掉明文内置，改走加密包内存加载。"
+  "version": "0.7.9",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.9/rexemby-v0.7.9.tgz",
+  "notes": "面板模块包地址显示 https://xn.yliii.kdns.fr；本机拉包内部改走 127.0.0.1:18098，不绕公网。"
 }

@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.8';
+const APP_VERSION = '0.7.9';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -110,6 +110,27 @@ function bundleDefaults() {
   return { md5Url: pick('BUNDLE_MD5_URL', 'md5Url'), encUrl: pick('BUNDLE_ENC_URL', 'encUrl'), decryptUrl: pick('BUNDLE_DECRYPT_URL', 'decryptUrl') };
 }
 function bundleCfg() { config.bundle ||= { md5Url: '', encUrl: '', decryptUrl: '', state: {} }; config.bundle.state ||= {}; return config.bundle; }
+// 面板统一显示 xn 域名；本机拉包内部改走解密服务本地端口，不绕公网/DNS/隧道。
+const BUNDLE_DISPLAY_ORIGIN = 'https://xn.yliii.kdns.fr';
+const BUNDLE_LOCAL_ORIGIN = String(process.env.BUNDLE_LOCAL_ORIGIN || 'http://127.0.0.1:18098').replace(/\/+$/, '');
+function bundleDisplayUrl(value) {
+  const raw = String(value || '').trim(); if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.hostname === 'xn.yliii.kdns.fr' || u.hostname === 'bundle.yliii.kdns.fr' || u.port === '18098')
+      return BUNDLE_DISPLAY_ORIGIN + u.pathname + u.search;
+  } catch { /* keep raw */ }
+  return raw;
+}
+function bundleFetchUrl(value) {
+  const raw = String(value || '').trim(); if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.hostname === 'xn.yliii.kdns.fr' || u.port === '18098')
+      return BUNDLE_LOCAL_ORIGIN + u.pathname + u.search;
+  } catch { /* keep raw */ }
+  return raw;
+}
 // 生效地址：用户填的优先，留空用内置默认
 function bundleUrls() {
   const b = bundleCfg(), d = bundleDefaults();
@@ -118,8 +139,9 @@ function bundleUrls() {
 function bundleStatus() {
   const b = bundleCfg(), u = bundleUrls();
   const loaded = [...bundleModuleIds].filter(id => modules[id]).map(id => ({ id, title: modules[id].metadata.title, version: modules[id].metadata.version }));
-  return { md5Url: u.md5Url, encUrl: u.encUrl, decryptUrl: u.decryptUrl,
-    defaults: u.defaults, usingDefault: !(b.md5Url || b.encUrl || b.decryptUrl),
+  return { md5Url: bundleDisplayUrl(u.md5Url), encUrl: bundleDisplayUrl(u.encUrl), decryptUrl: bundleDisplayUrl(u.decryptUrl),
+    defaults: { md5Url: bundleDisplayUrl(u.defaults.md5Url), encUrl: bundleDisplayUrl(u.defaults.encUrl), decryptUrl: bundleDisplayUrl(u.defaults.decryptUrl) },
+    usingDefault: !(b.md5Url || b.encUrl || b.decryptUrl),
     version: b.state.version || null, md5: b.state.md5 || null, updatedAt: b.state.updatedAt || null,
     lastCheckAt: b.state.lastCheckAt || null, lastError: b.state.lastError || null, checking: bundleChecking,
     configured: !!(u.md5Url && u.decryptUrl),
@@ -131,18 +153,19 @@ async function checkBundleUpdate() {
   if (bundleChecking) return { skipped: 'checking' };
   bundleChecking = true; b.state.lastCheckAt = Date.now();
   try {
-    const mr = await fetch(u.md5Url, { signal: AbortSignal.timeout(30000) });
+    const mr = await fetch(bundleFetchUrl(u.md5Url), { signal: AbortSignal.timeout(30000) });
     if (!mr.ok) throw new Error('拉包 md5 失败 HTTP ' + mr.status);
     const remoteMd5 = (await mr.text()).trim().split(/\s+/)[0].toLowerCase();
     if (!/^[a-f0-9]{32}$/.test(remoteMd5)) throw new Error('远端 md5 格式异常');
-    if (remoteMd5 === b.state.md5 && bundleModuleIds.size) // 重启后内存无模块，必须重新拉包加载 { saveConfig(); return { upToDate: true, md5: remoteMd5 }; }
+    // 重启后内存无模块，必须重新拉包加载
+    if (remoteMd5 === b.state.md5 && bundleModuleIds.size) { saveConfig(); return { upToDate: true, md5: remoteMd5 }; }
     if (u.encUrl) {
-      const er = await fetch(u.encUrl, { signal: AbortSignal.timeout(60000) });
+      const er = await fetch(bundleFetchUrl(u.encUrl), { signal: AbortSignal.timeout(60000) });
       if (!er.ok) throw new Error('下载加密包失败 HTTP ' + er.status);
       const enc = Buffer.from(await er.arrayBuffer());
       if (crypto.createHash('md5').update(enc).digest('hex') !== remoteMd5) throw new Error('加密包 md5 校验不一致');
     }
-    const dr = await fetch(u.decryptUrl.replace(/\/+$/, '') + '/decrypt', {
+    const dr = await fetch(bundleFetchUrl(u.decryptUrl).replace(/\/+$/, '') + '/decrypt', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ md5: remoteMd5 }), signal: AbortSignal.timeout(60000),
     });
@@ -3381,7 +3404,7 @@ async function panelApi(req, res, url, pathname) {
       if (body[k] !== undefined) {
         const v = String(body[k] || '').trim();
         if (v && !/^https?:\/\//.test(v)) return sendJson(res, 400, { error: k + ' 填 http(s):// 开头的地址' });
-        b[k] = v === defaults[k] ? '' : v; // 与内置默认相同/留空 = 用内置默认
+        b[k] = (v === defaults[k] || v === bundleDisplayUrl(defaults[k])) ? '' : v; // 与内置默认相同/留空 = 用内置默认
       }
     }
     saveConfig();
