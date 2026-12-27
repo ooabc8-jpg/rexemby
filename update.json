@@ -1,5 +1,5 @@
 {
-  "version": "0.6.0",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.0/rexemby-v0.6.0.tgz",
-  "notes": "面板改版：去掉独立「账号登录」导航页，账号登录区移到「模块管理」页下方（模块卡片之后），平台官方图标居中三列、点图标打开登录界面（扫码、退出、粘贴 Cookie、同步状态、CK 配置）；手机端改底部悬浮导航（概览/模块管理/媒体库/账号/更多，诊断/更新/日志收进「更多」，选中高亮胶囊），桌面端保留侧栏。"
+  "version": "0.6.1",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.1/rexemby-v0.6.1.tgz",
+  "notes": "修复面板「更多」图标巨大撑满卡片（二维码大图样式只作用于扫码区，图标固定 22px）；「更多」改为整页，列出播放诊断/在线更新/日志入口。"
 }

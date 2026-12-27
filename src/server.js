@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.6.1';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2668,7 +2668,7 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
 .platcard .phead img{width:64px;height:64px;border-radius:17px;object-fit:cover;box-shadow:0 8px 20px rgba(28,30,60,.2)}
 .platcard .phead h3{margin:10px 0 2px}
 @media(max-width:820px){.plats{gap:9px}.plat{padding:14px 4px 11px;border-radius:14px}.plat img,.plat .pletter{width:48px;height:48px;border-radius:13px}.plat b{font-size:13px}.plat span{font-size:11px}}
-.qrmask{position:fixed;inset:0;background:rgba(20,22,40,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px}.qrcard{background:#fff;border-radius:20px;padding:26px;text-align:center;max-width:340px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.3)}.qrcard h3{margin:0 0 6px;font-size:18px}.qrcard p{color:var(--mut);font-size:14px;margin:8px 0;line-height:1.6}.qrcard svg{width:240px;height:240px;max-width:100%}
+.qrmask{position:fixed;inset:0;background:rgba(20,22,40,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px}.qrcard{background:#fff;border-radius:20px;padding:26px;text-align:center;max-width:340px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.3)}.qrcard h3{margin:0 0 6px;font-size:18px}.qrcard p{color:var(--mut);font-size:14px;margin:8px 0;line-height:1.6}#qrimg svg{width:240px;height:240px;max-width:100%}.morecard{text-align:left}.moreitem{width:100%;margin:10px 0 0;display:flex;align-items:center;gap:12px;justify-content:flex-start;text-align:left}.moreitem svg{width:22px;height:22px;flex:0 0 22px}.moreitem b{font-size:15px;white-space:nowrap}.moreitem span{color:var(--mut);font-size:12px;margin-left:auto;text-align:right}.morepage{display:flex;flex-direction:column;gap:12px}.morepage .moreitem{margin:0;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 4px 18px rgba(28,30,60,.05);color:var(--txt);cursor:pointer;font-family:inherit}.morepage .moreitem .mic{width:44px;height:44px;flex:0 0 44px;border-radius:13px;background:linear-gradient(135deg,rgba(124,92,255,.14),rgba(59,130,246,.14));color:#5b3df0;display:flex;align-items:center;justify-content:center}.morepage .moreitem .mic svg{width:22px;height:22px}.morepage .moreitem b{font-size:16px}.morepage .moreitem span{margin-left:0;text-align:left;display:block;margin-top:2px}.morepage .moreitem .mtx{flex:1;min-width:0}.morepage .moreitem .chev{color:var(--mut);font-size:20px;margin-left:auto}
 </style></head><body>
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
@@ -2789,16 +2789,10 @@ function loginSectionHtml(){
     +'<button type="button" class="act" onclick="saveCkLogin()">保存 CK 登录配置</button></div></div>';
   return h;
 }
-function closeMore(){const el=document.getElementById('moremask');if(el)el.remove()}
-function openMore(){
-  closeMore();
+function openMore(){tab='more';render()}
+function morePageHtml(){
   const items=TABS.filter(t=>['diag','update','logs'].includes(t[0]));
-  const mask=document.createElement('div');mask.id='moremask';mask.className='qrmask';mask.style.alignItems='flex-end';
-  mask.innerHTML='<div class="qrcard platcard" style="margin-bottom:86px"><div class="phead"><h3>更多</h3></div>'
-    +items.map(t=>'<button type="button" class="'+(tab===t[0]?'act':'ghost')+'" style="width:100%;margin-right:0;display:flex;align-items:center;gap:12px;justify-content:flex-start" onclick="closeMore();tab=\\''+t[0]+'\\';render()">'+ICONS[t[0]]+t[1]+'<span style="color:var(--mut);font-size:12px">'+t[2]+'</span></button>').join('')
-    +'<button type="button" class="ghost" style="width:100%;margin-right:0" onclick="closeMore()">关闭</button></div>';
-  mask.onclick=function(e){if(e.target===mask)closeMore()};
-  document.body.appendChild(mask);
+  return '<div class="morepage">'+items.map(t=>'<button type="button" class="moreitem" onclick="tab=\\''+t[0]+'\\';render()"><span class="mic">'+ICONS[t[0]]+'</span><span class="mtx"><b>'+t[1]+'</b><span>'+t[2]+'</span></span><span class="chev">›</span></button>').join('')+'</div>';
 }
 async function render(){
   try{S=await api('/api/panel/state','GET',null,10000)}catch(e){
@@ -2807,16 +2801,18 @@ async function render(){
     const pw=document.getElementById('pw');if(pw)pw.focus();return}
   try{
   if(!S||!S.overview||!Array.isArray(S.modules))throw new Error('服务返回的数据不完整');
-  const o=S.overview,cur=TABS.find(t=>t[0]===tab);
+  const o=S.overview,cur=TABS.find(t=>t[0]===tab)||['more','更多','播放诊断、在线更新与日志'];
   let h='<div class="layout"><aside>'
     +'<div class="logo"><div><b>RexEmby</b><span>音乐 · 有声书 · 播客</span></div></div>'
     +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" data-tab="'+t[0]+'" onclick="tab=\\''+t[0]+'\\';render()">'+ICONS[t[0]]+t[1]+'</button>').join('')
-    +'<button class="navbtn morenav'+(['diag','update','logs'].includes(tab)?' on':'')+'" onclick="openMore()"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>更多</button>'
+    +'<button class="navbtn morenav'+(['more','diag','update','logs'].includes(tab)?' on':'')+'" onclick="openMore()"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>更多</button>'
     +'<div class="sidefoot"><span class="dot"></span>服务运行中<br>版本 v'+esc(o.version||'?')+' · 已运行 '+fmtUp(o.uptimeSec)+'</div></aside>';
   h+='<div class="content"><div class="topbar"><div><h2>'+cur[1]+'</h2></div><span class="sub">'+cur[2]+'</span><div class="sp"></div>'
     +'<span class="pill"><span class="dot"></span><b>运行中</b> '+fmtUp(o.uptimeSec)+'</span>'
     +'<button class="refresh" onclick="render()">刷新</button></div><main>';
-  if(tab==='overview'){
+  if(tab==='more'){
+    h+=morePageHtml();
+  }else if(tab==='overview'){
     h+='<div class="stats stats3">'
       +stat(ICONS.modules,GRADS[0],o.enabledModules+' / '+o.moduleCount,'启用模块')
       +stat(ICONS.overview,GRADS[1],o.libraryCount,'媒体库')
