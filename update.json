@@ -1,5 +1,5 @@
 {
-  "version": "0.7.14",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.14/rexemby-v0.7.14.tgz",
-  "notes": "下载缓存、定时备份、播放统计、断点续播同步、歌单导入导出。"
+  "version": "0.7.15",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.15/rexemby-v0.7.15.tgz",
+  "notes": "导入歌单可自己起名字，定时备份区排版整理。"
 }

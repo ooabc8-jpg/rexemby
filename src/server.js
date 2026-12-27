@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.14';
+const APP_VERSION = '0.7.15';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -660,13 +660,19 @@ function playlistExportM3u() {
   }
   return lines.join('\n') + '\n';
 }
-function importPlaylistsData(data, ownerName) {
+function importPlaylistsData(data, ownerName, customName) {
   const list = Array.isArray(data?.playlists) ? data.playlists : (Array.isArray(data) ? data : []);
   if (!list.length) throw new Error('文件里没有歌单');
   config.playlists ||= [];
-  let playlists = 0, songs = 0;
-  for (const src of list.slice(0, 100)) {
-    const name = clean(src.name || '') || '导入歌单';
+  let playlists = 0, songs = 0; const names = [];
+  const wanted = clean(customName || '').slice(0, 80);
+  const items = list.slice(0, 100);
+  for (let idx = 0; idx < items.length; idx++) {
+    const src = items[idx];
+    // 自己起的名字优先；文件里多个歌单时依次加序号，避免全合并成一个
+    const name = wanted ? (items.length > 1 && idx > 0 ? wanted + ' ' + (idx + 1) : wanted)
+      : (clean(src.name || '') || '导入歌单');
+    names.push(name);
     let pl = config.playlists.find(x => x.name === name && x.owner === ownerName);
     if (!pl) { pl = { id: 'rx-pl-' + sha(ownerName + '|' + name + '|' + Date.now() + '|' + playlists), name, owner: ownerName, public: src.public !== false, songIds: [], snapshots: {}, created: Date.now(), changed: Date.now() }; config.playlists.push(pl); }
     pl.songIds ||= []; pl.snapshots ||= {};
@@ -682,7 +688,7 @@ function importPlaylistsData(data, ownerName) {
     pl.changed = Date.now(); playlists++;
   }
   saveRegistry(); saveConfig();
-  return { playlists, songs };
+  return { playlists, songs, names };
 }
 function parsePlaylistImport(text, fallbackName) {
   const trimmed = String(text || '').trim();
@@ -3972,7 +3978,7 @@ async function panelApi(req, res, url, pathname) {
     try {
       const data = parsePlaylistImport(String(body.text || ''), clean(body.name || ''));
       const owner = config.users[0]?.name || 'admin';
-      return sendJson(res, 200, { ok: true, ...importPlaylistsData(data, owner) });
+      return sendJson(res, 200, { ok: true, ...importPlaylistsData(data, owner, clean(body.name || '')) });
     } catch (e) { return sendJson(res, 200, { ok: false, error: e.message }); }
   }
   if (pathname === '/api/panel/combo' && req.method === 'POST') {
@@ -4224,6 +4230,14 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
 .entrypick{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;max-height:320px;overflow:auto;padding:4px}
 .entrypick label{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;cursor:pointer}
 .kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #eef0f6;font-size:14px}.kv span{color:var(--mut)}
+.btnrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}.btnrow button{margin:0}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.grid2 label.fl{margin-top:4px}
+input[type=number],input[type=file]{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;font-family:inherit;box-sizing:border-box}
+.subsec{margin-top:20px;padding-top:16px;border-top:1px solid #eef0f6}.subsec .st{font-size:14px;font-weight:600;margin-bottom:2px}
+.bkrow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 0;border-bottom:1px solid #eef0f6}
+.bkrow .meta{min-width:0;flex:1}.bkrow .meta b{display:block;font-size:13.5px;word-break:break-all}.bkrow .meta small{color:var(--mut);font-size:12px}
+.bkbtns{display:flex;gap:8px;flex:none}.bkbtns button{margin:0;padding:7px 14px;font-size:13px;border-radius:10px}
+.switchrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.switchrow .lab{font-size:14px;font-weight:600}.switchrow .mut{color:var(--mut);font-size:13px;margin-left:auto}
 .bdrow{padding:10px 0;border-bottom:1px solid #eef0f6}.bdrow .lab{color:var(--mut);font-size:13px;margin-bottom:4px}.bdrow .val{font-size:15px;line-height:1.7;word-break:break-all}.bdrow .val.mono{font-family:ui-monospace,Menlo,monospace;font-size:13.5px}
 button.bdcheck{background:linear-gradient(135deg,#ffb03a,#ff7a3d);color:#fff;border:0;border-radius:12px;padding:12px 26px;font-size:15px;font-weight:600;cursor:pointer;margin-top:16px;box-shadow:0 8px 20px rgba(255,138,61,.38);font-family:inherit}button.bdcheck:disabled{opacity:.55;cursor:default}
 details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0;list-style:none}details.bdadv summary::-webkit-details-marker{display:none}details.bdadv summary::before{content:'▸ '}details.bdadv[open] summary::before{content:'▾ '}
@@ -4495,22 +4509,27 @@ async function render(){
       +'</div>';
     const bk=S.backup||{};
     h+='<div class="card"><h3><span class="bar"></span>定时备份</h3><p class="hint">自动备份配置、账号、收藏、进度、歌单、统计与模块登录状态。备份含凭据，只存服务器本地，别外传。</p>'
-      +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="bksw"'+(bk.enabled!==false?' checked':'')+' onchange="saveBackup()"><i></i></label>'
-      +'<span>上次备份 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></div>'
-      +(bk.lastError?'<p style="color:var(--bad);font-size:13px">上次备份失败：'+esc(bk.lastError)+'</p>':'')
-      +'<label class="fl">间隔（小时）</label><input id="bkhours" type="number" min="1" max="720" value="'+esc(bk.intervalHours||24)+'">'
-      +'<label class="fl">保留份数</label><input id="bkkeep" type="number" min="1" max="30" value="'+esc(bk.keep||7)+'">'
-      +'<button class="act" onclick="saveBackup()">保存</button><button class="ghost" onclick="createBackupNow()">立即备份</button>'
-      +'<label class="fl">从备份文件恢复（恢复后服务重启）</label><input id="bkrestorefile" type="file" accept=".gz,application/gzip">'
-      +'<button class="ghost" onclick="restoreBackupFile()">上传恢复</button>'
-      +((bk.files||[]).length?'<div style="margin-top:14px">'+bk.files.map(f=>'<div class="kv"><span>'+esc(f.name)+'<br><small style="color:var(--mut)">'+new Date(f.at).toLocaleString()+' · '+fmtB(f.size||0)+'</small></span><span><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupDownload(this.dataset.name)">下载</button> <button class="ghost" data-name="'+esc(f.name)+'" onclick="backupRestore(this.dataset.name)">恢复</button> <button class="danger" data-name="'+esc(f.name)+'" onclick="backupDelete(this.dataset.name)">删除</button></span></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有备份。</p>')
+      +'<div class="switchrow"><label class="switch"><input type="checkbox" id="bksw"'+(bk.enabled!==false?' checked':'')+' onchange="saveBackup()"><i></i></label>'
+      +'<span class="lab">自动备份</span><span class="mut">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></div>'
+      +(bk.lastError?'<p style="color:var(--bad);font-size:13px;margin:10px 0 0">上次备份失败：'+esc(bk.lastError)+'</p>':'')
+      +'<div class="grid2"><div><label class="fl">间隔（小时）</label><input id="bkhours" type="number" min="1" max="720" value="'+esc(bk.intervalHours||24)+'"></div>'
+      +'<div><label class="fl">保留份数</label><input id="bkkeep" type="number" min="1" max="30" value="'+esc(bk.keep||7)+'"></div></div>'
+      +'<div class="btnrow"><button class="act" onclick="saveBackup()">保存</button><button class="ghost" onclick="createBackupNow()">立即备份</button></div>'
+      +'<div class="subsec"><div class="st">从备份文件恢复</div><p class="hint" style="margin:4px 0 10px">恢复后服务会重启。</p>'
+      +'<input id="bkrestorefile" type="file" accept=".gz,application/gzip">'
+      +'<div class="btnrow"><button class="ghost" onclick="restoreBackupFile()">上传恢复</button></div></div>'
+      +'<div class="subsec"><div class="st">已有备份</div>'
+      +((bk.files||[]).length?bk.files.map(f=>'<div class="bkrow"><div class="meta"><b>'+esc(f.name)+'</b><small>'+new Date(f.at).toLocaleString()+' · '+fmtB(f.size||0)+'</small></div><div class="bkbtns"><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupDownload(this.dataset.name)">下载</button><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupRestore(this.dataset.name)">恢复</button><button class="danger" data-name="'+esc(f.name)+'" onclick="backupDelete(this.dataset.name)">删除</button></div></div>').join(''):'<p class="hint" style="margin:8px 0 0">还没有备份。</p>')
+      +'</div>'
       +'</div>';
-    h+='<div class="card"><h3><span class="bar"></span>歌单导入 / 导出</h3><p class="hint">导出 JSON 或 M3U 都带条目信息，换一台 RexEmby 导入即可恢复歌单。导入同名歌单会合并去重。</p>'
+    h+='<div class="card"><h3><span class="bar"></span>歌单导入 / 导出</h3><p class="hint">导出 JSON 或 M3U 都带条目信息，换一台 RexEmby 导入即可恢复歌单。导入时可以自己起歌单名字，留空就用文件里的名字；同名歌单会合并去重。</p>'
       +(((S.playlists||[]).length)?S.playlists.map(pl=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(pl.name)+'</b> · '+esc(pl.owner)+'</span><b>'+pl.count+' 首</b></div>').join(''):'<p class="hint">还没有用户歌单，在 Rex 里建「我喜欢」或播放列表后这里会显示。</p>')
-      +'<button class="act" data-format="json" onclick="exportPlaylists(this.dataset.format)">导出 JSON</button><button class="ghost" data-format="m3u" onclick="exportPlaylists(this.dataset.format)">导出 M3U</button>'
-      +'<label class="fl">导入歌单文件（JSON / M3U）</label><input id="plfile" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">'
+      +'<div class="btnrow"><button class="act" data-format="json" onclick="exportPlaylists(this.dataset.format)">导出 JSON</button><button class="ghost" data-format="m3u" onclick="exportPlaylists(this.dataset.format)">导出 M3U</button></div>'
+      +'<div class="subsec"><div class="st">导入歌单</div>'
+      +'<label class="fl">歌单名字（选填）</label><input id="plname" type="text" maxlength="80" placeholder="自己起个名字，留空用文件里的名字">'
+      +'<label class="fl">歌单文件（JSON / M3U）</label><input id="plfile" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">'
       +'<label class="fl">或粘贴导出内容</label><textarea id="pltext" rows="5" placeholder="粘贴 JSON 或 M3U…"></textarea>'
-      +'<button class="act" onclick="importPlaylists()">导入歌单</button></div>';
+      +'<div class="btnrow"><button class="act" onclick="importPlaylists()">导入歌单</button></div></div></div>';
     const mu=S.moduleUpdate||{};
     h+='<div class="card"><h3><span class="bar"></span>模块更新（hub）</h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
       +'<div class="kv"><span>已加载模块</span><b>'+S.modules.map(m=>esc(m.title)+' '+esc(m.version)).join('、')+'</b></div>'
@@ -4672,8 +4691,9 @@ async function importPlaylists(){
   const f=document.getElementById('plfile').files[0];
   if(f)text=await f.text();
   if(!text)return alert('先选文件或粘贴内容');
-  const r=await api('/api/panel/playlists/import','POST',{text},60000);
-  alert(r.error?'导入失败：'+r.error:'导入完成：'+r.playlists+' 个歌单，新增 '+r.songs+' 首');render();
+  const name=document.getElementById('plname').value.trim();
+  const r=await api('/api/panel/playlists/import','POST',{text,name},60000);
+  alert(r.error?'导入失败：'+r.error:'导入完成：'+((r.names&&r.names.length)?r.names.join('、')+'，':'')+'新增 '+r.songs+' 首');render();
 }
 async function checkUpdate(){UPD=null;UPDERR='';try{const r=await api('/api/panel/check-update','POST',{});if(r.error)UPDERR='检查失败：'+r.error;else UPD=r}catch(e){UPDERR='检查失败：连不上更新源'}render()}
 async function doUpdateUrl(url){if(!url)return alert('没有更新包地址');if(!confirm('确定更新？服务会重启十几秒'))return;try{const r=await api('/api/panel/update','POST',{url});if(r.error)return alert('更新失败：'+r.error);alert('已更新 '+r.updated.join('、')+'，服务重启中，十几秒后刷新页面')}catch(e){alert('更新请求失败，服务可能已在重启，稍等刷新')}}

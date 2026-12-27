@@ -10,5 +10,5 @@
     "start": "node src/server.js",
     "test": "node --check src/server.js && node --check src/runtime.js"
   },
-  "version": "0.7.14"
+  "version": "0.7.15"
 }
