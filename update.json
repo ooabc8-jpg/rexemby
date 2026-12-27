@@ -1,5 +1,5 @@
 {
-  "version": "0.4.6",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.6/rexemby-v0.4.6.tgz",
-  "notes": "收藏兼容 setRating 与「我喜欢」歌单，未知 Subsonic method 返回 ok 并打日志。"
+  "version": "0.4.7",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.7/rexemby-v0.4.7.tgz",
+  "notes": "Subsonic 响应 type 改为 navidrome 并补 OpenSubsonic 扩展声明与 getUser 角色，尝试让 Rex 开放收藏/歌单写操作。"
 }

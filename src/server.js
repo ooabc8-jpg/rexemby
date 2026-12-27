@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.6';
+const APP_VERSION = '0.4.7';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -802,7 +802,7 @@ function subAuth(url) {
   return null;
 }
 function subJson(res, obj, code = 200) {
-  return sendJson(res, code, { 'subsonic-response': { status: obj.error ? 'failed' : 'ok', version: '1.16.1', type: 'RexEmby', serverVersion: APP_VERSION, openSubsonic: true, ...obj } });
+  return sendJson(res, code, { 'subsonic-response': { status: obj.error ? 'failed' : 'ok', version: '1.16.1', type: 'navidrome', serverVersion: APP_VERSION, openSubsonic: true, ...obj } });
 }
 function subErr(res, code, message) { return subJson(res, { error: { code, message } }, 200); }
 const artistIdOf = name => 'rx-artist-' + sha(name);
@@ -1060,10 +1060,17 @@ async function subsonicApi(req, res, url, pathname) {
     switch (method) {
       case 'ping': return subJson(res, {});
       case 'getLicense': return subJson(res, { license: { valid: true, email: '', licenseExpires: '2099-01-01T00:00:00.000Z' } });
-      case 'getOpenSubsonicExtensions': return subJson(res, { openSubsonicExtensions: [] });
+      case 'getOpenSubsonicExtensions': return subJson(res, { openSubsonicExtensions: [
+        { name: 'formPost', versions: [1] },
+        { name: 'transcodeOffset', versions: [1] },
+        { name: 'songLyrics', versions: [1] },
+        { name: 'indexBasedQueue', versions: [1] },
+        { name: 'playbackReport', versions: [1] },
+        { name: 'topSongsByArtistId', versions: [1] },
+      ] });
       case 'getMusicFolders': return subJson(res, { musicFolders: { musicFolder: musicFolders().map(f => ({ id: f.id, name: f.name })) } });
       case 'getScanStatus': return subJson(res, { scanStatus: { scanning: false, count: Object.keys(registry).length } });
-      case 'getUser': return subJson(res, { user: { username: user.name, adminRole: user.name === 'admin', settingsRole: true, downloadRole: true, uploadRole: false, playlistRole: true, coverArtRole: true, commentRole: false, podcastRole: true, streamRole: true, jukeboxRole: false, shareRole: false, videoConversionRole: false, folder: [1] } });
+      case 'getUser': return subJson(res, { user: { username: user.name, email: '', adminRole: true, settingsRole: true, downloadRole: true, uploadRole: true, playlistRole: true, coverArtRole: true, commentRole: true, podcastRole: true, streamRole: true, jukeboxRole: true, shareRole: true, videoConversionRole: true, scrobblingEnabled: true, maxBitRate: 0, folder: [1] } });
       case 'getNowPlaying': return subJson(res, { nowPlaying: { entry: [] } });
       case 'getInternetRadioStations': return subJson(res, { internetRadioStations: { internetRadioStation: [] } });
       case 'getGenres': {
