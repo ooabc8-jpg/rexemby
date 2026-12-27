@@ -236,14 +236,19 @@ async function ensureHubModules(checkUpdates = false) {
 // 这类模块要接入，需作者提供解密服务包或明文版，填到面板「加密包」即可。
 const bundleModuleIds = new Set();
 let bundleChecking = false;
-// 包地址与授权码不写死在公开代码里：只读环境变量
-// BUNDLE_MD5_URL / BUNDLE_ENC_URL / BUNDLE_DECRYPT_URL / BUNDLE_TOKEN，
-// 或 DATA/bundle-defaults.json（字段 md5Url/encUrl/decryptUrl/token，建议 0600）；
-// 面板里填的优先，留空用环境变量/默认文件。授权码只存本地配置，不回显、不打日志。
+// 内置默认包地址（同 SHORTDRAMA_FAKEMBY 模式：无授权码，装上即用）。
+// 环境变量 BUNDLE_MD5_URL / BUNDLE_ENC_URL / BUNDLE_DECRYPT_URL / BUNDLE_TOKEN
+// 或 DATA/bundle-defaults.json 可覆盖；面板里填的优先。
+const BUILTIN_BUNDLE = {
+  md5Url: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98/bundle.md5',
+  encUrl: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98/bundle.enc',
+  decryptUrl: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98',
+  token: '',
+};
 function bundleDefaults() {
   let file = {};
   try { file = JSON.parse(fs.readFileSync(path.join(DATA, 'bundle-defaults.json'), 'utf8')); } catch { /* no defaults file */ }
-  const pick = (env, key) => String(process.env[env] || file[key] || '').trim();
+  const pick = (env, key) => String(process.env[env] || file[key] || BUILTIN_BUNDLE[key] || '').trim();
   return { md5Url: pick('BUNDLE_MD5_URL', 'md5Url'), encUrl: pick('BUNDLE_ENC_URL', 'encUrl'), decryptUrl: pick('BUNDLE_DECRYPT_URL', 'decryptUrl'), token: pick('BUNDLE_TOKEN', 'token') };
 }
 function bundleCfg() { config.bundle ||= { md5Url: '', encUrl: '', decryptUrl: '', token: '', state: {} }; config.bundle.state ||= {}; return config.bundle; }
