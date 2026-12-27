@@ -6,8 +6,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.3.0';
-// 更新源（manifest）默认地址：也可在面板里改
+const APP_VERSION = '0.3.1';
+// 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
 
@@ -1502,23 +1502,9 @@ async function panelApi(req, res, url, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
-  if (pathname === '/api/panel/update-source' && req.method === 'POST') {
-    const body = await readBody(req);
-    try {
-      const url = String(body.url || '').trim();
-      if (url) validUpdateUrl(url, { manifest: true });
-      config.updateManifestUrl = url || DEFAULT_UPDATE_MANIFEST_URL;
-      saveConfig();
-      return sendJson(res, 200, { ok: true, updateManifestUrl: config.updateManifestUrl });
-    } catch (e) { return sendJson(res, 400, { error: e.message }); }
-  }
   if (pathname === '/api/panel/check-update' && req.method === 'POST') {
-    const body = await readBody(req);
     try {
-      const given = String(body.manifestUrl || body.url || '').trim();
-      if (given) { validUpdateUrl(given, { manifest: true }); config.updateManifestUrl = given; saveConfig(); }
-      const manifestUrl = config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL;
-      return sendJson(res, 200, await checkForUpdate(manifestUrl));
+      return sendJson(res, 200, await checkForUpdate(DEFAULT_UPDATE_MANIFEST_URL));
     } catch (e) { return sendJson(res, 400, { error: e.message }); }
   }
   if (pathname === '/api/panel/update' && req.method === 'POST') {
@@ -1587,6 +1573,7 @@ aside{width:232px;flex:0 0 232px;position:sticky;top:0;height:100vh;padding:22px
 .refresh:hover{transform:translateY(-1px);box-shadow:0 10px 24px rgba(124,92,255,.5)}
 main{max-width:1180px;margin:0 auto;padding:26px 30px 60px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:16px;margin-bottom:20px}
+.stats3{grid-template-columns:repeat(3,1fr)}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px;backdrop-filter:blur(12px);transition:.18s}
 .stat:hover{transform:translateY(-2px);background:var(--panel2);box-shadow:0 14px 34px rgba(0,0,0,.35)}
 .stat .ic{width:42px;height:42px;border-radius:13px;display:flex;align-items:center;justify-content:center;margin-bottom:14px;color:#fff}
@@ -1657,6 +1644,7 @@ button.act:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(124,92,2
   main{padding:18px 16px 50px}
   .two{grid-template-columns:1fr}
   .mods{grid-template-columns:1fr}
+  .stats3{gap:10px}.stats3 .stat{padding:13px 10px;border-radius:14px}.stats3 .stat .ic{width:32px;height:32px;border-radius:10px;margin-bottom:9px}.stats3 .stat .ic svg{width:16px;height:16px}.stats3 .stat b{font-size:19px}.stats3 .stat span{font-size:11.5px}
   table{font-size:13px}td,th{padding:9px 8px}
 }
 </style></head><body>
@@ -1695,7 +1683,7 @@ async function render(){
     +'<span class="pill"><span class="dot"></span><b>运行中</b> '+fmtUp(o.uptimeSec)+'</span>'
     +'<button class="refresh" onclick="render()">刷新</button></div><main>';
   if(tab==='overview'){
-    h+='<div class="stats">'
+    h+='<div class="stats stats3">'
       +stat(ICONS.modules,GRADS[0],o.enabledModules+' / '+o.moduleCount,'启用模块')
       +stat(ICONS.overview,GRADS[1],o.libraryCount,'媒体库')
       +stat(ICONS.logs,GRADS[2],o.itemCount,'已注册条目')
@@ -1776,15 +1764,7 @@ async function render(){
         h+='<p style="color:var(--ok);margin:16px 0 0">已是最新版本（v'+esc(UPD.latestVersion)+'）</p>';
       }
     }
-    h+='<label class="fl" style="margin-top:24px">更新源地址（update.json 清单）</label>'
-      +'<input id="manifesturl" type="text" value="'+esc(o.updateManifestUrl||'')+'" placeholder="https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json">'
-      +'<button class="act" onclick="saveUpdateSource()">保存更新源</button>'
-      +'<small class="d">项目放上 GitHub 后，地址已填好；检查更新会拉这份清单比对版本。</small>'
-      +'<details style="margin-top:18px"><summary>高级选项：手动填更新包地址</summary>'
-      +'<label class="fl">更新包地址（https 的 tar.gz，内含 src/、modules/）</label>'
-      +'<input id="updurl" type="text" placeholder="https://.../rexemby-update.tgz">'
-      +'<button class="act" onclick="doUpdate()">下载并更新</button></details>'
-      +'<small class="d" style="margin-top:14px">更新会自动备份旧版 server.js 到 data/backups，完成后服务自动重启，约十几秒恢复。不要关页面，等提示。</small></div>';
+    h+='</div>';
   }
   document.getElementById('app').innerHTML=h+'</main></div></div>';
 }
@@ -1794,10 +1774,8 @@ async function saveUser(){await api('/api/panel/user','POST',{name:document.getE
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
-async function checkUpdate(){UPD=null;UPDERR='';const el=document.getElementById('manifesturl');try{const r=await api('/api/panel/check-update','POST',{manifestUrl:el?el.value.trim():''});if(r.error)UPDERR='检查失败：'+r.error;else UPD=r}catch(e){UPDERR='检查失败：连不上更新源'}render()}
-async function saveUpdateSource(){const el=document.getElementById('manifesturl');try{const r=await api('/api/panel/update-source','POST',{url:el?el.value.trim():''});if(r.error)return alert('保存失败：'+r.error);alert('更新源已保存')}catch(e){alert('保存失败')}}
+async function checkUpdate(){UPD=null;UPDERR='';try{const r=await api('/api/panel/check-update','POST',{});if(r.error)UPDERR='检查失败：'+r.error;else UPD=r}catch(e){UPDERR='检查失败：连不上更新源'}render()}
 async function doUpdateUrl(url){if(!url)return alert('没有更新包地址');if(!confirm('确定更新？服务会重启十几秒'))return;try{const r=await api('/api/panel/update','POST',{url});if(r.error)return alert('更新失败：'+r.error);alert('已更新 '+r.updated.join('、')+'，服务重启中，十几秒后刷新页面')}catch(e){alert('更新请求失败，服务可能已在重启，稍等刷新')}}
-async function doUpdate(){const url=document.getElementById('updurl').value.trim();if(!url)return alert('填更新包地址');doUpdateUrl(url)}
 render();
 </script></body></html>`;
 }
