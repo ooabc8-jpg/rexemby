@@ -1,5 +1,5 @@
 {
-  "version": "0.7.9",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.9/rexemby-v0.7.9.tgz",
-  "notes": "面板模块包地址显示 https://xn.yliii.kdns.fr；本机拉包内部改走 127.0.0.1:18098，不绕公网。"
+  "version": "0.7.10",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.10/rexemby-v0.7.10.tgz",
+  "notes": "加密包地址内置，部署自动加载；第三方听书模块自动从 hub 拉取，仓库不放明文模块。"
 }

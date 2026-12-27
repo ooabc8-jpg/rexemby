@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.9';
+const APP_VERSION = '0.7.10';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -90,6 +90,58 @@ const HUB_MODULES = {
   'com.rex.i275': '4edc317a-e92d-4581-b59c-79270bb2f3e7',
 };
 
+// 第三方听书模块不随仓库分发：部署时自动从 hub 拉取安装，之后每 6 小时检查更新，
+// 别人部署出来和作者机一致（听友FM/悦听吧/275听书/猫耳FM）。失败保留旧版，下次再试。
+let hubChecking = false;
+async function ensureHubModules(checkUpdates = false) {
+  if (hubChecking) return [];
+  hubChecking = true;
+  const results = [];
+  try {
+    for (const [id, hubId] of Object.entries(HUB_MODULES)) {
+      const file = MODULE_FILES[id];
+      const cur = modules[id]?.metadata?.version || '';
+      if (cur && !checkUpdates) { results.push({ id, current: cur, status: '已加载' }); continue; }
+      try {
+        let text = '';
+        for (let attempt = 1; ; attempt++) {
+          try {
+            const resp = await fetch('https://rex.527278.xyz/api/modules/' + hubId + '/raw', { redirect: 'follow', signal: AbortSignal.timeout(60000) });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            text = await resp.text();
+            break;
+          } catch (e) { if (attempt >= 3) throw e; await new Promise(r => setTimeout(r, 3000 * attempt)); }
+        }
+        if (!text.includes('WidgetMetadata')) throw new Error('不是明文模块（可能已加密），保留旧版');
+        const vm2 = text.match(/version\s*:\s*["']([^"']+)["']/);
+        const latest = vm2 ? vm2[1] : '';
+        if (!latest) throw new Error('解析不到版本号');
+        if (cur && cmpVersion(latest, cur) <= 0) { results.push({ id, current: cur, latest, status: '已是最新' }); continue; }
+        new vm.Script(text, { filename: file });
+        fs.mkdirSync(path.join(ROOT, 'modules'), { recursive: true });
+        const target = path.join(ROOT, 'modules', file);
+        if (cur && fs.existsSync(target)) {
+          const bakDir = path.join(DATA, 'backups', 'modules');
+          fs.mkdirSync(bakDir, { recursive: true });
+          fs.copyFileSync(target, path.join(bakDir, file + '.' + cur + '.bak'));
+        }
+        fs.writeFileSync(target + '.tmp', text);
+        fs.renameSync(target + '.tmp', target);
+        loadModule(id, file);
+        results.push({ id, current: cur, latest, status: cur ? '已更新' : '已安装' });
+        console.log('[hub] module', cur ? 'updated' : 'installed', id, latest);
+      } catch (e) {
+        results.push({ id, current: cur, latest: '', status: '失败保留旧版: ' + e.message });
+        console.error('[hub] module pull failed', id, e.message);
+      }
+    }
+    if (results.some(r => r.status === '已安装' || r.status === '已更新')) cache.clear();
+    config.moduleUpdate = { lastCheck: Date.now(), results };
+    saveConfig();
+  } finally { hubChecking = false; }
+  return results;
+}
+
 
 // ---------- 授权加密包（同短剧 FAKEMBY 模式） ----------
 // 短剧版的「加密源服务端解密」不是破解 Rex 的 REXENC：模块包由作者加密，
@@ -99,14 +151,18 @@ const HUB_MODULES = {
 // 这类模块要接入，需作者提供解密服务包或明文版，填到面板「加密包」即可。
 const bundleModuleIds = new Set();
 let bundleChecking = false;
-// 内置默认包地址：不写死在公开代码里（解密服务带秘密前缀），由部署环境提供：
-// 环境变量 BUNDLE_MD5_URL / BUNDLE_ENC_URL / BUNDLE_DECRYPT_URL，
-// 或 DATA/bundle-defaults.json（0600，只在部署机上，如飞牛 data/ 里）。
-// 面板输入框显示生效地址；配置留空 = 用内置默认，填了 = 覆盖默认。
+// 内置默认包地址：作者加密包，别人部署自动加载，不用填。
+// 部署环境可用环境变量 BUNDLE_MD5_URL / BUNDLE_ENC_URL / BUNDLE_DECRYPT_URL
+// 或 DATA/bundle-defaults.json 覆盖；面板配置留空 = 用内置默认，填了 = 覆盖默认。
+const BUILTIN_BUNDLE = {
+  md5Url: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98/bundle.md5',
+  encUrl: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98/bundle.enc',
+  decryptUrl: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98',
+};
 function bundleDefaults() {
   let file = {};
   try { file = JSON.parse(fs.readFileSync(path.join(DATA, 'bundle-defaults.json'), 'utf8')); } catch { /* no defaults file */ }
-  const pick = (env, key) => String(process.env[env] || file[key] || '').trim();
+  const pick = (env, key) => String(process.env[env] || file[key] || BUILTIN_BUNDLE[key] || '').trim();
   return { md5Url: pick('BUNDLE_MD5_URL', 'md5Url'), encUrl: pick('BUNDLE_ENC_URL', 'encUrl'), decryptUrl: pick('BUNDLE_DECRYPT_URL', 'decryptUrl') };
 }
 function bundleCfg() { config.bundle ||= { md5Url: '', encUrl: '', decryptUrl: '', state: {} }; config.bundle.state ||= {}; return config.bundle; }
@@ -131,6 +187,20 @@ function bundleFetchUrl(value) {
   } catch { /* keep raw */ }
   return raw;
 }
+// 拉包：本机有解密服务（作者飞牛，https 域名被家庭网络拦）先走本地端口，
+// 连不上再走公网 https——别人部署没有本地服务，自动落到域名地址。
+async function bundleFetch(value, opts = {}, timeoutMs = 30000) {
+  const local = bundleFetchUrl(value);
+  if (local && local !== value) {
+    try { const r = await fetch(local, { ...opts, signal: AbortSignal.timeout(Math.min(timeoutMs, 8000)) }); if (r.ok) return r; } catch { /* fall through to public */ }
+  }
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try { const r = await fetch(value, { ...opts, signal: AbortSignal.timeout(timeoutMs) }); if (r.ok || attempt === 3) return r; } catch (e) { lastErr = e; if (attempt === 3) throw e; }
+    await new Promise(r => setTimeout(r, 3000 * attempt));
+  }
+  throw lastErr;
+}
 // 生效地址：用户填的优先，留空用内置默认
 function bundleUrls() {
   const b = bundleCfg(), d = bundleDefaults();
@@ -153,22 +223,21 @@ async function checkBundleUpdate() {
   if (bundleChecking) return { skipped: 'checking' };
   bundleChecking = true; b.state.lastCheckAt = Date.now();
   try {
-    const mr = await fetch(bundleFetchUrl(u.md5Url), { signal: AbortSignal.timeout(30000) });
+    const mr = await bundleFetch(u.md5Url, {}, 30000);
     if (!mr.ok) throw new Error('拉包 md5 失败 HTTP ' + mr.status);
     const remoteMd5 = (await mr.text()).trim().split(/\s+/)[0].toLowerCase();
     if (!/^[a-f0-9]{32}$/.test(remoteMd5)) throw new Error('远端 md5 格式异常');
     // 重启后内存无模块，必须重新拉包加载
     if (remoteMd5 === b.state.md5 && bundleModuleIds.size) { saveConfig(); return { upToDate: true, md5: remoteMd5 }; }
     if (u.encUrl) {
-      const er = await fetch(bundleFetchUrl(u.encUrl), { signal: AbortSignal.timeout(60000) });
+      const er = await bundleFetch(u.encUrl, {}, 60000);
       if (!er.ok) throw new Error('下载加密包失败 HTTP ' + er.status);
       const enc = Buffer.from(await er.arrayBuffer());
       if (crypto.createHash('md5').update(enc).digest('hex') !== remoteMd5) throw new Error('加密包 md5 校验不一致');
     }
-    const dr = await fetch(bundleFetchUrl(u.decryptUrl).replace(/\/+$/, '') + '/decrypt', {
+    const dr = await bundleFetch(u.decryptUrl.replace(/\/+$/, '') + '/decrypt', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ md5: remoteMd5 }), signal: AbortSignal.timeout(60000),
-    });
+      body: JSON.stringify({ md5: remoteMd5 }) }, 60000);
     if (!dr.ok) throw new Error('解密服务返回 HTTP ' + dr.status);
     const bundle = await dr.json();
     if (!bundle || !Array.isArray(bundle.modules) || !bundle.modules.length) throw new Error('解密结果格式异常（无 modules）');
@@ -3952,7 +4021,7 @@ render();
 server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.();
   // ABS 书单后台预热：冷启动首进 personalized 不等各平台入口现拉（超时整排报错）
   // 授权加密包：启动先拉（xiaen 模块靠它加载），拉完再预热 ABS 书单；每 6 小时检查
-  setTimeout(async () => { await checkBundleUpdate().catch(() => {});
+  setTimeout(async () => { await ensureHubModules().catch(() => {}); await checkBundleUpdate().catch(() => {});
     for (const l of absLibs()) { try { await absCollect(l); } catch { /* ignore */ } } }, 1000).unref?.();
-  setInterval(() => checkBundleUpdate().catch(() => {}), 6 * 3600 * 1000).unref?.();
+  setInterval(() => { ensureHubModules(true).catch(() => {}); checkBundleUpdate().catch(() => {}); }, 6 * 3600 * 1000).unref?.();
 });
