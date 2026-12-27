@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.17';
+const APP_VERSION = '0.7.18';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule, PyModule } = require('./runtime');
@@ -22,7 +22,7 @@ fs.mkdirSync(COVERS_DIR, { recursive: true });
 
 // ---------- 配置 ----------
 const CONFIG_FILE = path.join(DATA, 'config.json');
-let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] }, bundle: { md5Url: '', encUrl: '', decryptUrl: '', state: {} } };
+let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, moduleTitles: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] }, bundle: { md5Url: '', encUrl: '', decryptUrl: '', state: {} } };
 try { config = { ...config, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { /* first run */ }
 // 异步合并落盘：同步 writeFileSync+JSON.stringify 大对象会阻塞事件循环，
 // NAS 上浏览/预热时频繁触发会让 /panel、/System/Info/Public 一起超时。
@@ -86,12 +86,22 @@ const MODULE_FILES = {
   'com.rex.i275': 'com.rex.i275.js',
 };
 const modules = {};
+// 模块改名：面板点名字改，存 config.moduleTitles，全局生效（面板/媒体库/ABS 显示名）；
+// 留空或改回原名即恢复。原名记在 mod._origTitle，模块更新/加密包重载后仍套用改名。
+config.moduleTitles ||= {};
+function applyModuleTitle(id, mod = modules[id]) {
+  if (!mod) return;
+  if (mod._origTitle === undefined) mod._origTitle = mod.metadata.title || id;
+  const custom = String(config.moduleTitles?.[id] || '').trim();
+  mod.metadata.title = custom || mod._origTitle;
+}
 function loadModule(id, file) {
   config.modules[id] ||= { enabled: true, globalParams: {} };
   const full = path.join(ROOT, 'modules', file);
   modules[id] = /\.py$/i.test(file)
     ? new PyModule(full, { dataDir: DATA, globalParams: config.modules[id].globalParams, title: config.pyTitles?.[id] || '' })
     : new RexModule(full, { dataDir: DATA, globalParams: config.modules[id].globalParams });
+  applyModuleTitle(id);
   console.log('[rexemby] module loaded', id, modules[id].metadata.version);
   return modules[id];
 }
@@ -297,7 +307,7 @@ async function checkBundleUpdate() {
       // 先探 metadata.id 拿配置，再正式加载（同一 storageKey）
       const mod = new RexModule('bundle:' + file, { dataDir: DATA, globalParams: {}, source, storageKey: probeKey });
       const id = mod.metadata.id;
-      bundleInfo.push({ id, title: mod.metadata.title, version: mod.metadata.version });
+      bundleInfo.push({ id, title: String(config.moduleTitles?.[id] || '').trim() || mod.metadata.title, version: mod.metadata.version });
       if (MODULE_FILES[id] || config.customModules?.[id]) continue; // 已有明文/导入模块优先，包内同 id 跳过
       config.modules[id] ||= { enabled: true, globalParams: {} };
       mod.setGlobalParams(config.modules[id].globalParams);
@@ -305,7 +315,7 @@ async function checkBundleUpdate() {
     }
     for (const id of [...bundleModuleIds]) if (!loaded.has(id)) { delete modules[id]; bundleModuleIds.delete(id); }
     for (const [id, mod] of loaded) {
-      modules[id] = mod; bundleModuleIds.add(id);
+      modules[id] = mod; bundleModuleIds.add(id); applyModuleTitle(id, mod);
       console.log('[bundle] module loaded', id, mod.metadata.version);
     }
     b.state = { md5: remoteMd5, version: bundle.version || null, modules: bundleInfo, updatedAt: Date.now(), lastCheckAt: b.state.lastCheckAt, lastError: null };
@@ -3773,7 +3783,7 @@ async function panelApi(req, res, url, pathname) {
       users: config.users.map(u => ({ id: u.id, name: u.name })),
       login: loginState(),
       modules: Object.entries(modules).map(([id, mod]) => ({
-        id, title: mod.metadata.title, version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
+        id, title: mod.metadata.title, originalTitle: mod._origTitle || mod.metadata.title, customTitle: config.moduleTitles?.[id] || '', version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
         custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id], bundle: bundleModuleIds.has(id), py: !!mod.isPy, health: mod.isPy ? (config.pyHealth?.[id] || null) : null,
         actions: panelActions(id, mod),
         enabled: config.modules[id]?.enabled !== false,
@@ -3786,6 +3796,14 @@ async function panelApi(req, res, url, pathname) {
     const cfg = config.modules[body.id];
     if (!cfg || !modules[body.id]) return sendJson(res, 404, { error: 'module not found' });
     if (typeof body.enabled === 'boolean') cfg.enabled = body.enabled;
+    if (typeof body.title === 'string') {
+      const title = body.title.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+      config.moduleTitles ||= {};
+      if (!title || title === (modules[body.id]._origTitle || '')) delete config.moduleTitles[body.id];
+      else config.moduleTitles[body.id] = title;
+      applyModuleTitle(body.id);
+      cache.clear();
+    }
     if (body.globalParams || body.clearParams) {
       for (const [k, v] of Object.entries(body.globalParams || {})) {
         if (v === '' && /cookie|token|password|secret/i.test(k)) continue; // 空=不改敏感项
@@ -3801,7 +3819,7 @@ async function panelApi(req, res, url, pathname) {
       cache.clear();
     }
     saveConfig();
-    return sendJson(res, 200, { ok: true });
+    return sendJson(res, 200, { ok: true, title: modules[body.id].metadata.title });
   }
   if (pathname === '/api/panel/ck-login' && req.method === 'POST') {
     const body = await readBody(req);
@@ -4170,6 +4188,7 @@ async function panelApi(req, res, url, pathname) {
     delete config.customModules[body.id];
     if (config.pyHealth) delete config.pyHealth[body.id];
     if (config.pyTitles) delete config.pyTitles[body.id];
+    if (config.moduleTitles) delete config.moduleTitles[body.id];
     delete modules[body.id];
     delete config.modules[body.id];
     try { fs.unlinkSync(path.join(ROOT, 'modules', file)); } catch { /* ignore */ }
@@ -4264,6 +4283,7 @@ img.modicon{object-fit:contain;background:#fff}
 .modicon{width:46px;height:46px;border-radius:14px;flex:0 0 46px;object-fit:cover;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#fff;box-shadow:0 6px 16px rgba(28,30,60,.15)}
 .modhead .tt{min-width:0;width:100%;text-align:center}
 .modhead .tt b{font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modhead .tt b.rename{cursor:pointer}.modhead .tt b.rename:hover{color:#5b3df0}.modhead .tt b .pen{color:var(--mut);font-size:11px;font-weight:400}
 .modhead .tt span{color:var(--mut);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .switch{position:relative;display:inline-block;width:56px;height:22px;flex:none;cursor:pointer}
 .switch input{opacity:0;width:0;height:0;position:absolute}
@@ -4505,13 +4525,13 @@ async function render(){
       +o.interfaces.map(i=>'<tr><td><b>'+esc(i.name)+'</b></td><td class="mono copy" title="点击复制" onclick="navigator.clipboard&&navigator.clipboard.writeText(\\''+esc(i.url)+'\\');this.style.color=\\'#34d399\\'">'+esc(i.url)+'</td><td style="color:var(--mut)">'+esc(i.desc)+'</td></tr>').join('')
       +'</tbody></table></div>';
     h+='<div class="card"><h3><span class="bar"></span>模块状态</h3><p class="hint">共 '+S.modules.length+' 个模块，启停与参数在「模块管理」里改。</p><div class="mods">'
-      +S.modules.map((m,i)=>'<div class="mod"><div class="modhead">'+modIcon(m,i)+'<div class="tt"><b>'+esc(m.title)+'</b><span>'+esc(m.id)+' · v'+esc(m.version)+'</span></div></div>'
+      +S.modules.map((m,i)=>'<div class="mod"><div class="modhead">'+modIcon(m,i)+'<div class="tt"><b class="rename" title="点一下改名" onclick="renameModule(\\''+m.id+'\\')">'+esc(m.title)+' <span class="pen">✎</span></b><span>'+esc(m.id)+' · v'+esc(m.version)+'</span></div></div>'
         +'</div>').join('')
       +'</div></div>';
   }
   if(tab==='modules'){
     h+='<div class="mods">'+S.modules.map((mod,i)=>{
-      let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b>'+esc(mod.title)+'</b><span>'+esc(mod.id)+' · v'+esc(mod.version)+'</span></div>'
+      let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b class="rename" title="点一下改名" onclick="renameModule(\\''+mod.id+'\\')">'+esc(mod.title)+' <span class="pen">✎</span></b><span>'+esc(mod.id)+' · v'+esc(mod.version)+'</span></div>'
         +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+'><i></i></label></div>';
       if(mod.py){
         const hh=mod.health||null;
@@ -4701,6 +4721,7 @@ function toggleDesc(btn){const lab=btn.closest('label');const d=lab&&lab.nextEle
 function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
 function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.parentElement.querySelector('.userdel');if(d)d.style.display='';document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
 async function saveUser(){await api('/api/panel/user','POST',{name:document.getElementById('un').value,password:document.getElementById('up').value});alert('已保存');render()}
+async function renameModule(id){const mod=S.modules.find(m=>m.id===id);if(!mod)return;const name=prompt('给模块改个名字（留空恢复原名：'+(mod.originalTitle||mod.title)+'）',mod.title);if(name===null)return;try{const r=await api('/api/panel/module','POST',{id,title:name.trim()});if(r.error)return alert('改名失败：'+r.error);render()}catch(e){alert('改名失败：'+e.message)}}
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
