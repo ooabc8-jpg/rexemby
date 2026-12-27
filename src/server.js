@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.3.3';
+const APP_VERSION = '0.4.0';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -20,7 +20,7 @@ fs.mkdirSync(DATA, { recursive: true });
 
 // ---------- 配置 ----------
 const CONFIG_FILE = path.join(DATA, 'config.json');
-let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {} };
+let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, preloadNext: true, moduleUpdate: { lastCheck: null, results: [] } };
 try { config = { ...config, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { /* first run */ }
 function saveConfig() { fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), { mode: 0o600 }); }
 let panelPassword = process.env.PANEL_PASSWORD || config.panelPassword;
@@ -45,16 +45,34 @@ const MODULE_FILES = {
   'com.rex.i275': 'com.rex.i275.js',
 };
 const modules = {};
-for (const [id, file] of Object.entries(MODULE_FILES)) {
+function loadModule(id, file) {
   config.modules[id] ||= { enabled: true, globalParams: {} };
-  try {
-    modules[id] = new RexModule(path.join(ROOT, 'modules', file), { dataDir: DATA, globalParams: config.modules[id].globalParams });
-    console.log('[rexemby] module loaded', id, modules[id].metadata.version);
-  } catch (e) { console.error('[rexemby] module load failed', id, e.message); }
+  modules[id] = new RexModule(path.join(ROOT, 'modules', file), { dataDir: DATA, globalParams: config.modules[id].globalParams });
+  console.log('[rexemby] module loaded', id, modules[id].metadata.version);
+  return modules[id];
+}
+for (const [id, file] of Object.entries(MODULE_FILES)) {
+  try { loadModule(id, file); } catch (e) { console.error('[rexemby] module load failed', id, e.message); }
+}
+// 导入的自备模块（面板导入，存 config.customModules）
+config.customModules ||= {};
+for (const [id, file] of Object.entries(config.customModules)) {
+  if (MODULE_FILES[id]) continue;
+  try { loadModule(id, file); } catch (e) { console.error('[rexemby] custom module load failed', id, e.message); }
 }
 saveConfig();
+// hub raw 链接（模块自动更新来源，只拉明文，加密/失败保留旧版）
+const HUB_MODULES = {
+  'xiaen.music': 'c84485e3-6359-4e8c-8c78-d142eea11f25',
+  'xiaen.fanqiechangting': 'ed35bb07-5a20-457f-ab4e-5e8864ab596a',
+  'xiaen.podcast': '4ba26f43-9c64-4784-be74-e10a5858817d',
+  'com.rex.tingyoufm': '7637b8fd-e591-4064-a663-590955cd00b2',
+  'forward.yuetingba': '48bcbc62-723d-4ef7-afb8-fac5f01da642',
+  'forward.missevan.audio': '62706890-a039-433f-beb6-3cf4232882a5',
+  'com.rex.i275': '4edc317a-e92d-4581-b59c-79270bb2f3e7',
+};
 
-function moduleIcon(id) { const m = modules[id]?.metadata || {}; return m.icon || m.iconurl || ''; }
+function moduleIcon(id) { const m = modules[id]?.metadata || {}; return String(m.icon || m.iconurl || m.iconUrl || '').trim(); }
 function musicEntries() {
   const mod = modules['xiaen.music'];
   return (mod?.metadata.modules || []).filter(e => e.type !== 'stream' && e.type !== 'subtitle' && !/login|logout/i.test(e.id));
@@ -66,6 +84,22 @@ const LIBRARIES = [
   { id: 'lib-audiobook', name: '有声书', collectionType: 'audiobooks', moduleIds: ['xiaen.fanqiechangting', 'xiaen.ximalaya', 'com.rex.tingyoufm', 'forward.yuetingba', 'com.rex.i275', 'forward.missevan.audio'] },
   { id: 'lib-podcast', name: '播客', collectionType: 'music', moduleIds: ['xiaen.podcast'] },
 ];
+function contentCollectionType(ct) { return ct === 'audiobook' ? 'audiobooks' : 'music'; }
+function comboCollectionType(entries) {
+  const types = [...new Set(entries.map(e => modules[e.moduleId]?.metadata?.contentType || ''))];
+  return types.length === 1 && types[0] === 'audiobook' ? 'audiobooks' : 'music';
+}
+function allLibraries() {
+  const combos = (config.comboLibraries || []).map(c => ({
+    id: c.id, name: c.name, collectionType: comboCollectionType(c.entries || []),
+    moduleIds: [...new Set((c.entries || []).map(e => e.moduleId))], comboEntries: c.entries || [], combo: true,
+  }));
+  const customs = Object.keys(config.customModules || {}).filter(id => modules[id] && !MODULE_FILES[id]).map(id => ({
+    id: 'lib-custom-' + id, name: modules[id].metadata.title || id,
+    collectionType: contentCollectionType(modules[id].metadata.contentType), moduleIds: [id], custom: true,
+  }));
+  return [...LIBRARIES, ...combos, ...customs];
+}
 
 // ---------- 条目注册表（ID 稳定，落盘） ----------
 const ITEMS_FILE = path.join(DATA, 'items.json');
@@ -109,7 +143,7 @@ function isArtist(raw) { return raw.type === 'person' || raw.mediaType === 'pers
 
 function toEmbyItem(rec, userId, serverUrl, token) {
   const raw = rec.raw || {};
-  const lib = LIBRARIES.find(l => l.id === rec.libraryId);
+  const lib = allLibraries().find(l => l.id === rec.libraryId);
   const song = isSong(raw) || rec.kind === 'track';
   const artist = isArtist(raw);
   let type;
@@ -181,14 +215,40 @@ function mediaSource(rec, serverUrl, token, resolved) {
 // ---------- 模块调用（带缓存） ----------
 const cache = new Map();
 const inflight = new Map();
+const cacheStats = { hits: 0, misses: 0, byCat: {} };
+function cacheCat(key) {
+  if (key.startsWith('res:')) return 'resource';
+  if (key.startsWith('detail:')) return 'detail';
+  if (key.startsWith('search:')) return 'search';
+  if (key.startsWith('cover:')) return 'cover';
+  return 'list';
+}
+function cacheStat(key, hit) {
+  const c = cacheCat(key);
+  cacheStats.byCat[c] ||= { hits: 0, misses: 0 };
+  if (hit) { cacheStats.hits++; cacheStats.byCat[c].hits++; } else { cacheStats.misses++; cacheStats.byCat[c].misses++; }
+}
+function cacheInfo() {
+  const cats = { list: { count: 0, bytes: 0 }, detail: { count: 0, bytes: 0 }, search: { count: 0, bytes: 0 }, cover: { count: 0, bytes: 0 }, resource: { count: 0, bytes: 0 } };
+  let bytes = 0;
+  for (const [k, v] of cache) { const b = v.bytes || 0; bytes += b; const c = cacheCat(k); cats[c].count++; cats[c].bytes += b; }
+  for (const c of Object.keys(cats)) { cats[c].hits = cacheStats.byCat[c]?.hits || 0; cats[c].misses = cacheStats.byCat[c]?.misses || 0; }
+  return { count: cache.size, bytes, hits: cacheStats.hits, misses: cacheStats.misses, cats };
+}
 async function cached(key, ttlMs, fn) {
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+  if (hit && Date.now() - hit.at < ttlMs) {
+    cacheStat(key, true);
+    if (key.startsWith('res:') && preloadedIds.has(key.slice(4))) { preloadStats.hits++; preloadedIds.delete(key.slice(4)); }
+    return hit.value;
+  }
+  cacheStat(key, false);
   // 并发同 key 只跑一次：客户端多次 Range 探针不再重复触发慢取址
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
     const value = await fn();
-    cache.set(key, { at: Date.now(), value });
+    let bytes = 0; try { bytes = Buffer.byteLength(JSON.stringify(value) || ''); } catch { bytes = 0; }
+    cache.set(key, { at: Date.now(), value, bytes });
     return value;
   })();
   inflight.set(key, p);
@@ -211,13 +271,24 @@ const MUSIC_FOLDERS = [
   { id: 1, name: '全部音乐', group: null },
   ...musicEntries().map((e, i) => ({ id: i + 2, name: e.title, entryId: e.id })),
 ];
+function musicFolders() {
+  const combos = (config.comboLibraries || []).filter(c => comboCollectionType(c.entries || []) === 'music')
+    .map(c => ({ id: 10000 + parseInt(sha(c.id).slice(0, 6), 16) % 80000, name: c.name, comboId: c.id }));
+  const customs = Object.keys(config.customModules || {}).filter(id => modules[id]?.metadata?.contentType === 'music')
+    .map(id => ({ id: 20000 + parseInt(sha(id).slice(0, 6), 16) % 70000, name: modules[id].metadata.title || id, customModuleId: id }));
+  return [...MUSIC_FOLDERS, ...combos, ...customs];
+}
 // 库根目录：每个模块入口做成一个文件夹条目
 function libraryRootItems(lib, userId) {
   const items = [];
-  for (const moduleId of lib.moduleIds) {
+  const pairs = lib.comboEntries
+    ? lib.comboEntries.map(e => [e.moduleId, e.entryId])
+    : lib.moduleIds.flatMap(mid => (enabledModule(mid)?.metadata.modules || []).map(e => [mid, e.id]));
+  for (const [moduleId, entryIdWanted] of pairs) {
     const mod = enabledModule(moduleId);
     if (!mod) continue;
     for (const entry of mod.metadata.modules || []) {
+      if (entry.id !== entryIdWanted) continue;
       if (entry.type === 'stream' || entry.type === 'subtitle' || /login|logout/i.test(entry.id)) continue;
       if (lib.entryId && entry.id !== lib.entryId) continue;
       const id = 'rx-entry-' + sha(moduleId + '|' + entry.id);
@@ -242,8 +313,9 @@ async function entryItems(rec, userId, serverUrl, token, page = 1) {
     () => mod.callEntry(rec.entryId, { page }));
   if (!Array.isArray(list)) return [];
   rec.childCount = list.length; saveRegistry();
-  return list.filter(x => x && (x.link || x.id)).map(raw => {
+  return list.filter(x => x && (x.link || x.id)).map((raw, i) => {
     const id = registerItem(rec.moduleId, rec.libraryId, raw, rec.id);
+    registry[id].order = i;
     return toEmbyItem(registry[id], userId, serverUrl, token);
   });
 }
@@ -257,6 +329,7 @@ async function detailItems(rec, userId, serverUrl, token) {
   return children.filter(x => x && (x.link || x.id)).map((raw, i) => {
     const merged = { ...raw, episode: raw.episode || raw.episodeNumber || i + 1, coverUrl: raw.coverUrl || raw.posterPath || detail.coverUrl || detail.posterPath || '' };
     const id = registerItem(rec.moduleId, rec.libraryId, merged, rec.id);
+    registry[id].order = i;
     if (detail.tracks || detail.episodeItems) registry[id].kind = 'track';
     registry[id].parentTitle = detail.title || rec.raw?.title || '';
     return toEmbyItem(registry[id], userId, serverUrl, token);
@@ -324,9 +397,30 @@ function prefetchResolve(recs) {
   };
   pump();
 }
+// 下一首/下一集预加载：播放开始时后台预解析下一条取址（只 1 个）
+const preloadStats = { triggered: 0, hits: 0, last: [] };
+const preloadedIds = new Set();
+const preloadScheduled = new Set();
+function scheduleNextPreload(rec) {
+  if (config.preloadNext === false || !rec || rec.entryId) return;
+  if (preloadScheduled.has(rec.id)) return;
+  const siblings = Object.values(registry).filter(r => r.parentId === rec.parentId && r.id !== rec.id && !r.entryId);
+  if (!siblings.length) return;
+  const curOrder = Number(rec.order ?? rec.raw?.episode ?? 0);
+  const next = siblings.filter(r => Number(r.order ?? r.raw?.episode ?? 0) > curOrder)
+    .sort((a, b) => Number(a.order ?? a.raw?.episode ?? 0) - Number(b.order ?? b.raw?.episode ?? 0))[0];
+  if (!next) return;
+  preloadScheduled.add(rec.id);
+  setTimeout(() => preloadScheduled.delete(rec.id), 10 * 60 * 1000);
+  preloadStats.triggered++;
+  const record = { at: Date.now(), from: clean(rec.raw?.title), next: clean(next.raw?.title), ok: null };
+  preloadStats.last.unshift(record); preloadStats.last = preloadStats.last.slice(0, 10);
+  resolveResource(next).then(() => { record.ok = true; preloadedIds.add(next.id); }).catch(() => { record.ok = false; });
+}
 const MIME = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/opus', wav: 'audio/wav', ape: 'audio/ape', mgg: 'audio/ogg', mp4: 'audio/mp4' };
 // 统一流代理：上游响应头一到就转发，Range 透传，content-type 按实际容器修正，客户端断开即停上游
 async function streamResource(req, res, rec) {
+  scheduleNextPreload(rec);
   const t0 = Date.now();
   let resolved;
   try { resolved = await resolveResource(rec); }
@@ -382,7 +476,7 @@ function resumeItems(userId, serverUrl, token, parentId) {
   return out.sort((a, b) => b.at - a.at).map(x => toEmbyItem(x.rec, userId, serverUrl, token));
 }
 function latestItems(userId, serverUrl, token, parentId, limit) {
-  const libs = parentId ? LIBRARIES.filter(l => l.id === parentId) : LIBRARIES;
+  const libs = parentId ? allLibraries().filter(l => l.id === parentId) : allLibraries();
   const recent = Object.values(registry)
     .filter(r => r.at && !r.entryId && libs.some(l => l.id === r.libraryId))
     .sort((a, b) => b.at - a.at).slice(0, limit)
@@ -466,7 +560,7 @@ const server = http.createServer(async (req, res) => {
       // 图片端点允许无 token（不少客户端加载封面不带鉴权头）
       const id = pathname.split('/')[2];
       const rec = registry[id];
-      const libI = LIBRARIES.find(l => l.id === id);
+      const libI = allLibraries().find(l => l.id === id);
       const poster = libI ? moduleIcon(libI.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
       if (poster) { res.writeHead(302, { location: poster }); return res.end(); }
       res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
@@ -479,7 +573,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/System/Info') return sendJson(res, 200, { Id: SERVER_ID, ServerName: 'RexEmby', Version: APP_VERSION, ProductName: 'RexEmby', OperatingSystem: 'Linux', LocalAddress: serverUrl, HasPendingRestart: false });
     if ((m = pathname.match(/^\/Users\/([^/]+)$/))) return sendJson(res, 200, publicUser(user));
     if ((m = pathname.match(/^\/Users\/[^/]+\/Views$/)) || pathname === '/Library/MediaFolders' || pathname === '/Library/VirtualFolders') {
-      const items = LIBRARIES.map(lib => {
+      const items = allLibraries().map(lib => {
         const icon = moduleIcon(lib.moduleIds[0]);
         registry[lib.id] = { id: lib.id, libraryId: lib.id, raw: { title: lib.name, coverUrl: icon } };
         return {
@@ -521,14 +615,14 @@ const server = http.createServer(async (req, res) => {
       const start = Number(url.searchParams.get('StartIndex') || 0);
       const limit = Number(url.searchParams.get('Limit') || 200);
       let items = [];
-      const lib = LIBRARIES.find(l => l.id === parentId);
+      const lib = allLibraries().find(l => l.id === parentId);
       const ids = (url.searchParams.get('Ids') || '').split(',').filter(Boolean);
       if (ids.length) {
         items = ids.map(id => registry[id] ? toEmbyItem(registry[id], user.id, serverUrl, token) : null).filter(Boolean);
         return sendJson(res, 200, { Items: items, TotalRecordCount: items.length, StartIndex: 0 });
       }
       if (searchTerm) {
-        const libs = lib ? [lib] : LIBRARIES;
+        const libs = lib ? [lib] : allLibraries();
         for (const l of libs) items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
       } else if (lib && url.searchParams.get('Recursive') === 'true' && includeTypes.some(t => ['Audio', 'MusicAlbum', 'AudioBook'].includes(t))) {
         // 递归查询：取前几个入口的内容（避免全库拉取过慢）
@@ -542,7 +636,7 @@ const server = http.createServer(async (req, res) => {
       } else if (registry[parentId]) {
         items = await detailItems(registry[parentId], user.id, serverUrl, token);
       } else if (!parentId) {
-        items = LIBRARIES.map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ImageTags: {}, UserData: {} }));
+        items = allLibraries().map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ImageTags: {}, UserData: {} }));
       }
       if (includeTypes.length && !searchTerm) items = items.filter(i => includeTypes.includes(i.Type) || i.Type === 'CollectionFolder');
       if (url.searchParams.get('Filters')?.includes('IsFavorite')) items = items.filter(i => i.UserData?.IsFavorite);
@@ -550,7 +644,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if ((m = pathname.match(/^(?:\/Users\/[^/]+)?\/Items\/([^/]+)$/)) && req.method === 'GET') {
-      const lib2 = LIBRARIES.find(l => l.id === m[1]);
+      const lib2 = allLibraries().find(l => l.id === m[1]);
       if (lib2) {
         const icon = moduleIcon(lib2.moduleIds[0]);
         return sendJson(res, 200, { Name: lib2.name, ServerId: SERVER_ID, Id: lib2.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: lib2.collectionType, ChildCount: libraryRootItems(lib2, user.id).length, ImageTags: { Primary: sha(icon || lib2.id).slice(0, 12) }, UserData: {} });
@@ -577,7 +671,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/Search/Hints') {
       const term = url.searchParams.get('SearchTerm') || '';
       const hints = [];
-      for (const lib of LIBRARIES) {
+      for (const lib of allLibraries()) {
         for (const item of await searchItems(lib, term, user.id, serverUrl, token)) {
           hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Audio', ProductionYear: item.ProductionYear });
         }
@@ -615,7 +709,7 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = pathname.match(/^\/Items\/([^/]+)\/Images\//))) {
       const rec = registry[m[1]];
-      const lib3 = LIBRARIES.find(l => l.id === m[1]);
+      const lib3 = allLibraries().find(l => l.id === m[1]);
       const poster = lib3 ? moduleIcon(lib3.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
       if (poster) { res.writeHead(302, { location: poster }); return res.end(); }
       res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
@@ -765,7 +859,7 @@ async function subsonicApi(req, res, url, pathname) {
       case 'ping': return subJson(res, {});
       case 'getLicense': return subJson(res, { license: { valid: true, email: '', licenseExpires: '2099-01-01T00:00:00.000Z' } });
       case 'getOpenSubsonicExtensions': return subJson(res, { openSubsonicExtensions: [] });
-      case 'getMusicFolders': return subJson(res, { musicFolders: { musicFolder: MUSIC_FOLDERS.map(f => ({ id: f.id, name: f.name })) } });
+      case 'getMusicFolders': return subJson(res, { musicFolders: { musicFolder: musicFolders().map(f => ({ id: f.id, name: f.name })) } });
       case 'getScanStatus': return subJson(res, { scanStatus: { scanning: false, count: Object.keys(registry).length } });
       case 'getUser': return subJson(res, { user: { username: user.name, adminRole: user.name === 'admin', settingsRole: true, downloadRole: true, uploadRole: false, playlistRole: true, coverArtRole: true, commentRole: false, podcastRole: true, streamRole: true, jukeboxRole: false, shareRole: false, videoConversionRole: false, folder: [1] } });
       case 'getNowPlaying': return subJson(res, { nowPlaying: { entry: [] } });
@@ -796,8 +890,18 @@ async function subsonicApi(req, res, url, pathname) {
           }
           if (!albums.length) albums = (await subAlbums(user.id, 60)).filter(a => (a.genre || '').includes(q.get('genre')));
         } else {
-          const folder = MUSIC_FOLDERS.find(f => String(f.id) === q.get('musicFolderId'));
-          if (folder?.entryId) {
+          const folder = musicFolders().find(f => String(f.id) === q.get('musicFolderId'));
+          if (folder?.comboId || folder?.customModuleId) {
+            const lib = allLibraries().find(l => l.id === folder.comboId || l.id === 'lib-custom-' + folder.customModuleId);
+            albums = [];
+            if (lib) for (const entry of libraryRootItems(lib, user.id)) {
+              try {
+                const items = await entryItems(registry[entry.Id], user.id, '', '');
+                albums.push(...items.filter(it => it.Type !== 'Audio').map(it => subAlbum(registry[it.Id], user.id)));
+                if (!items.some(it => it.Type !== 'Audio')) albums.push(...items.map(it => subAlbum(registry[it.Id], user.id)));
+              } catch { /* ignore */ }
+            }
+          } else if (folder?.entryId) {
             const lib = LIBRARIES[0];
             const entry = libraryRootItems(lib, user.id).find(e => registry[e.Id]?.entryId === folder.entryId);
             albums = [];
@@ -998,6 +1102,17 @@ const ABS_LIBS = [
   { id: 'abs-audiobook', name: '有声书', mediaType: 'book', libId: 'lib-audiobook' },
   { id: 'abs-podcast', name: '播客', mediaType: 'podcast', libId: 'lib-podcast' },
 ];
+function absLibs() {
+  const extra = [];
+  for (const c of config.comboLibraries || []) {
+    if (comboCollectionType(c.entries || []) === 'audiobooks') extra.push({ id: 'abs-' + c.id, name: c.name, mediaType: 'book', libId: c.id });
+  }
+  for (const id of Object.keys(config.customModules || {})) {
+    const ct = modules[id]?.metadata?.contentType;
+    if (ct === 'audiobook' || ct === 'podcast') extra.push({ id: 'abs-lib-custom-' + id, name: modules[id].metadata.title || id, mediaType: ct === 'podcast' ? 'podcast' : 'book', libId: 'lib-custom-' + id });
+  }
+  return [...ABS_LIBS, ...extra];
+}
 const absSessions = new Map();
 function absAuth(req, url) {
   let token = url.searchParams.get('token') || '';
@@ -1018,13 +1133,13 @@ function absUser(user) {
     id: user.id, username: user.name, email: null, type: user.name === 'admin' ? 'root' : 'user',
     token: sign(user.id), isActive: true, isLocked: false, lastSeen: Date.now(), createdAt: Date.now(),
     permissions: { download: true, update: true, delete: false, upload: false, accessAllLibraries: true, accessAllTags: true, accessExplicitContent: true },
-    librariesAccessible: ABS_LIBS.map(l => l.id), itemTagsAccessible: [], mediaProgress,
+    librariesAccessible: absLibs().map(l => l.id), itemTagsAccessible: [], mediaProgress,
     seriesHideFromContinueListening: [], bookmarks: [], hasOpenIDLink: false,
   };
 }
 const absServerSettings = { id: SERVER_ID, scannerFindCovers: false, scannerCoverProvider: 'google', scannerParseSubtitle: false, scannerPreferMatchedMetadata: false, scannerDisableWatcher: false, storeCoverWithItem: false, storeMetadataWithItem: false, metadataFileFormat: 'json', rateLimitLoginRequests: 10, rateLimitLoginWindow: 600000, backupSchedule: false, backupsToKeep: 2, maxBackupSize: 1, loggerDailyLogsToKeep: 7, loggerScannerLogsToKeep: 7, homeBookshelfView: 0, bookshelfView: 0, sortingIgnorePrefix: false, sortingPrefixes: ['the', 'a'], chromecastEnabled: false, dateFormat: 'MM/dd/yyyy', timeFormat: 'HH:mm', language: 'zh-cn', logLevel: 2, version: '2.19.5', buildNumber: 1 };
 function absLibrary(l) {
-  return { id: l.id, name: l.name, folders: [{ id: l.id + '-folder', fullPath: '/' + l.id, libraryId: l.id, addedAt: Date.now() }], displayOrder: ABS_LIBS.indexOf(l) + 1, icon: l.mediaType === 'book' ? 'audiobookshelf' : 'podcast', mediaType: l.mediaType, provider: 'google', settings: { coverAspectRatio: l.mediaType === 'book' ? 0 : 1, disableWatcher: false, skipMatchingMediaWithAsin: false, skipMatchingMediaWithIsbn: false, autoScanCronExpression: null, audiobooksOnly: false, hideSingleBookSeries: false, onlyShowLaterBooksInContinueSeries: false, metadataPrecedence: ['folderStructure', 'audioMetatags', 'nfoFile', 'txtFiles', 'opfFile', 'absMetadata'] }, createdAt: Date.now(), lastUpdate: Date.now() };
+  return { id: l.id, name: l.name, folders: [{ id: l.id + '-folder', fullPath: '/' + l.id, libraryId: l.id, addedAt: Date.now() }], displayOrder: absLibs().findIndex(x => x.id === l.id) + 1, icon: l.mediaType === 'book' ? 'audiobookshelf' : 'podcast', mediaType: l.mediaType, provider: 'google', settings: { coverAspectRatio: l.mediaType === 'book' ? 0 : 1, disableWatcher: false, skipMatchingMediaWithAsin: false, skipMatchingMediaWithIsbn: false, autoScanCronExpression: null, audiobooksOnly: false, hideSingleBookSeries: false, onlyShowLaterBooksInContinueSeries: false, metadataPrecedence: ['folderStructure', 'audioMetatags', 'nfoFile', 'txtFiles', 'opfFile', 'absMetadata'] }, createdAt: Date.now(), lastUpdate: Date.now() };
 }
 function durationSec(raw) {
   const d = Number(raw.duration || raw.durationSeconds || 0);
@@ -1040,10 +1155,10 @@ function absAuthor(raw) {
 }
 async function absCollect(absLib, maxEntries = 6) {
   return cached(`abs-collect:${absLib.id}`, 5 * 60 * 1000, async () => {
-    const lib = LIBRARIES.find(l => l.id === absLib.libId);
+    const lib = allLibraries().find(l => l.id === absLib.libId);
     const all = libraryRootItems(lib, '');
     const perModule = {};
-    const entries = all.filter(e => { const mid = registry[e.Id]?.moduleId; perModule[mid] = (perModule[mid] || 0) + 1; return perModule[mid] <= 2; });
+    const entries = lib.comboEntries ? all : all.filter(e => { const mid = registry[e.Id]?.moduleId; perModule[mid] = (perModule[mid] || 0) + 1; return perModule[mid] <= 2; });
     const out = [], seen = new Set();
     for (const e of entries) {
       const entryRec = registry[e.Id];
@@ -1076,7 +1191,7 @@ function absGenresOf(rec) {
   return [...new Set(out.filter(Boolean))];
 }
 function absFilterData(absLib) {
-  const lib = LIBRARIES.find(l => l.id === absLib.libId);
+  const lib = allLibraries().find(l => l.id === absLib.libId);
   const genres = new Set();
   for (const e of libraryRootItems(lib, '')) genres.add(e.Name);
   for (const mid of lib.moduleIds) { const t = modules[mid]?.metadata?.title; if (t) genres.add(clean(t.replace(/^xn·/, ''))); }
@@ -1188,7 +1303,7 @@ async function absApi(req, res, url, pathname) {
   if (pathname === '/api/me') return sendJson(res, 200, absUser(user));
   if (pathname === '/api/me/listening-stats') return sendJson(res, 200, { totalTime: 0, items: {}, days: {}, dayOfWeek: {}, today: 0 });
   if (pathname === '/api/me/listening-sessions') return sendJson(res, 200, { total: 0, numPages: 0, page: 0, itemsPerPage: 10, sessions: [] });
-  if (pathname === '/api/libraries') return sendJson(res, 200, { libraries: ABS_LIBS.map(absLibrary) });
+  if (pathname === '/api/libraries') return sendJson(res, 200, { libraries: absLibs().map(absLibrary) });
   if (pathname === '/api/collections') return sendJson(res, 200, { collections: [] });
   if (pathname === '/api/playlists') return sendJson(res, 200, { playlists: [] });
   if (pathname === '/api/authors') return sendJson(res, 200, { authors: [] });
@@ -1196,19 +1311,19 @@ async function absApi(req, res, url, pathname) {
   if (pathname === '/api/users') return sendJson(res, 200, { users: [absUser(user)] });
 
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)$/))) {
-    const absLib = ABS_LIBS.find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const lib = absLibrary(absLib);
     if (q.get('include') === 'filterdata') lib.filterData = absFilterData(absLib);
     return sendJson(res, 200, { library: lib });
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/filterdata$/))) {
-    const absLib = ABS_LIBS.find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     return sendJson(res, 200, absFilterData(absLib));
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/items$/))) {
-    const absLib = ABS_LIBS.find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     let recs = await absCollect(absLib);
     const filter = q.get('filter') || '';
@@ -1225,7 +1340,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { results, total, limit: limit || total, page, sortBy: q.get('sort') || 'addedAt', sortDesc: q.get('desc') === '1', filterBy: q.get('filter') || null, mediaType: absLib.mediaType, minified: q.get('minified') === '1', collapseseries: q.get('collapseseries') === '1', include: q.get('include') || null, offset: page * (limit || total) });
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/personalized$/))) {
-    const absLib = ABS_LIBS.find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const recs = await absCollect(absLib);
     const shelfType = absLib.mediaType;
@@ -1235,7 +1350,7 @@ async function absApi(req, res, url, pathname) {
       .map(([id]) => absItem(registry[id], absLib, user.id, false, null));
     if (continueEntities.length) shelves.push({ id: 'continue-listening', label: '继续收听', labelStringKey: 'LabelContinueListening', type: shelfType, entities: continueEntities, total: continueEntities.length });
     // 按模块拆行，给首页分类感
-    const lib = LIBRARIES.find(l => l.id === absLib.libId);
+    const lib = allLibraries().find(l => l.id === absLib.libId);
     for (const mid of lib.moduleIds) {
       const modRecs = recs.filter(r => r.moduleId === mid);
       if (!modRecs.length) continue;
@@ -1249,10 +1364,10 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, shelves);
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/search$/))) {
-    const absLib = ABS_LIBS.find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const term = q.get('q') || '';
-    const lib = LIBRARIES.find(l => l.id === absLib.libId);
+    const lib = allLibraries().find(l => l.id === absLib.libId);
     const items = await searchItems(lib, term, user.id, '', '');
     const libraryItems = items.map(it => registry[it.Id]).filter(Boolean).map(r => absItem(r, absLib, user.id, false, null));
     if (absLib.mediaType === 'podcast') return sendJson(res, 200, { podcast: libraryItems.map(li => ({ libraryItem: li, matchKey: 'title', matchText: li.media.metadata.title })), episode: [], authors: [], series: [], narrators: [], tags: [], genres: [] });
@@ -1277,7 +1392,7 @@ async function absApi(req, res, url, pathname) {
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/play(?:\/([^/]+))?$/)) && req.method === 'POST') {
     const rec = registry[m[1]];
     if (!rec) return sendJson(res, 404, 'Item not found');
-    const absLib = ABS_LIBS.find(l => l.libId === rec.libraryId) || ABS_LIBS[0];
+    const absLib = absLibs().find(l => l.libId === rec.libraryId) || ABS_LIBS[0];
     const body = await readBody(req).catch(() => ({}));
     const chapters = await absChapters(rec);
     let tracks, episodeId = m[2] || null, displayTitle = clean(rec.raw?.title);
@@ -1312,7 +1427,7 @@ async function absApi(req, res, url, pathname) {
   if ((m = pathname.match(/^\/api\/items\/([^/]+)$/)) && req.method === 'GET') {
     const rec = registry[m[1]];
     if (!rec) return sendJson(res, 404, 'Item not found');
-    const absLib = ABS_LIBS.find(l => l.libId === rec.libraryId) || ABS_LIBS[0];
+    const absLib = absLibs().find(l => l.libId === rec.libraryId) || ABS_LIBS[0];
     const chapters = await absChapters(rec);
     return sendJson(res, 200, absItem(rec, absLib, user.id, true, chapters));
   }
@@ -1449,7 +1564,7 @@ async function panelApi(req, res, url, pathname) {
         version: APP_VERSION, startedAt, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         moduleCount: Object.keys(modules).length,
         enabledModules: Object.keys(modules).filter(id => config.modules[id]?.enabled !== false).length,
-        libraryCount: LIBRARIES.length, itemCount: Object.keys(registry).length,
+        libraryCount: allLibraries().length, itemCount: Object.keys(registry).length,
         cacheCount: cache.size, userCount: config.users.length,
         updateManifestUrl: config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL,
         interfaces: [
@@ -1459,11 +1574,19 @@ async function panelApi(req, res, url, pathname) {
           { name: '管理台', url: base + '/panel', desc: '本页面' },
         ],
       },
+      entries: Object.entries(modules).flatMap(([mid, mod]) => (mod.metadata.modules || [])
+        .filter(e => e.type !== 'stream' && e.type !== 'subtitle' && !/login|logout/i.test(e.id))
+        .map(e => ({ moduleId: mid, moduleTitle: mod.metadata.title, entryId: e.id, title: e.title, contentType: mod.metadata.contentType || '' }))),
+      combos: config.comboLibraries || [],
+      cache: cacheInfo(),
+      preload: { enabled: config.preloadNext !== false, triggered: preloadStats.triggered, hits: preloadStats.hits, last: preloadStats.last },
+      moduleUpdate: config.moduleUpdate || { lastCheck: null, results: [] },
       logs: reqLog.slice(-100).reverse(),
       resolveLog: resolveLog.slice().reverse(),
       users: config.users.map(u => ({ id: u.id, name: u.name })),
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
+        custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id],
         enabled: config.modules[id]?.enabled !== false,
         globalParams: (mod.metadata.globalParams || []).map(p => ({
           name: p.name, title: p.title, type: p.type, description: p.description || '',
@@ -1529,6 +1652,133 @@ async function panelApi(req, res, url, pathname) {
     } catch (e) {
       return sendJson(res, 400, { error: e.message });
     }
+  }
+  if (pathname === '/api/panel/combo' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = String(body.name || '').trim();
+    const entries = (Array.isArray(body.entries) ? body.entries : [])
+      .filter(e => e && modules[e.moduleId] && (modules[e.moduleId].metadata.modules || []).some(x => x.id === e.entryId))
+      .map(e => ({ moduleId: e.moduleId, entryId: e.entryId }));
+    if (!name) return sendJson(res, 400, { error: '库名不能为空' });
+    if (!entries.length) return sendJson(res, 400, { error: '至少选一个入口' });
+    config.comboLibraries ||= [];
+    const combo = { id: 'lib-combo-' + sha(name + Date.now()).slice(0, 10), name, entries };
+    config.comboLibraries.push(combo);
+    saveConfig();
+    return sendJson(res, 200, { ok: true, combo });
+  }
+  if (pathname === '/api/panel/combo/delete' && req.method === 'POST') {
+    const body = await readBody(req);
+    config.comboLibraries = (config.comboLibraries || []).filter(c => c.id !== body.id);
+    saveConfig();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/panel/cache/clear' && req.method === 'POST') {
+    cache.clear();
+    return sendJson(res, 200, { ok: true, cache: cacheInfo() });
+  }
+  if (pathname === '/api/panel/cache/refresh' && req.method === 'POST') {
+    for (const k of [...cache.keys()]) if (!k.startsWith('res:')) cache.delete(k);
+    prewarmEntryCovers();
+    // 后台预热各库前几个入口列表
+    (async () => {
+      for (const lib of allLibraries().slice(0, 8)) {
+        for (const entry of libraryRootItems(lib, '').slice(0, 3)) {
+          try { await entryItems(registry[entry.Id], '', '', ''); } catch { /* ignore */ }
+        }
+      }
+    })();
+    return sendJson(res, 200, { ok: true, cache: cacheInfo() });
+  }
+  if (pathname === '/api/panel/preload' && req.method === 'POST') {
+    const body = await readBody(req);
+    config.preloadNext = body.enabled !== false;
+    saveConfig();
+    return sendJson(res, 200, { ok: true, enabled: config.preloadNext });
+  }
+  if (pathname === '/api/panel/modules/check-update' && req.method === 'POST') {
+    const results = [];
+    for (const [id, hubId] of Object.entries(HUB_MODULES)) {
+      const cur = modules[id]?.metadata?.version || '';
+      const file = MODULE_FILES[id] || config.customModules?.[id];
+      try {
+        const resp = await fetch('https://rex.527278.xyz/api/modules/' + hubId + '/raw', { redirect: 'follow', signal: AbortSignal.timeout(30000) });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const text = await resp.text();
+        if (!text.includes('WidgetMetadata')) throw new Error('不是明文模块（可能已加密），保留旧版');
+        const vm2 = text.match(/version\s*:\s*["']([^"']+)["']/);
+        const latest = vm2 ? vm2[1] : '';
+        if (!latest) throw new Error('解析不到版本号');
+        if (cmpVersion(latest, cur) <= 0) { results.push({ id, current: cur, latest, status: '已是最新' }); continue; }
+        new vm.Script(text, { filename: file }); // 语法校验，坏包不落地
+        const bakDir = path.join(DATA, 'backups', 'modules');
+        fs.mkdirSync(bakDir, { recursive: true });
+        fs.copyFileSync(path.join(ROOT, 'modules', file), path.join(bakDir, file + '.' + cur + '.bak'));
+        fs.writeFileSync(path.join(ROOT, 'modules', file) + '.tmp', text);
+        fs.renameSync(path.join(ROOT, 'modules', file) + '.tmp', path.join(ROOT, 'modules', file));
+        try { loadModule(id, file); }
+        catch (e) { // 重载失败回滚
+          fs.copyFileSync(path.join(bakDir, file + '.' + cur + '.bak'), path.join(ROOT, 'modules', file));
+          loadModule(id, file);
+          throw new Error('新版加载失败已回滚: ' + e.message);
+        }
+        results.push({ id, current: cur, latest, status: '已更新' });
+      } catch (e) { results.push({ id, current: cur, latest: '', status: '失败保留旧版: ' + e.message }); }
+    }
+    cache.clear();
+    config.moduleUpdate = { lastCheck: Date.now(), results };
+    saveConfig();
+    return sendJson(res, 200, { ok: true, moduleUpdate: config.moduleUpdate });
+  }
+  if (pathname === '/api/panel/module/import' && req.method === 'POST') {
+    const body = await readBody(req);
+    const source = String(body.source || '');
+    if (!source.includes('WidgetMetadata')) return sendJson(res, 400, { error: '源码里没有 WidgetMetadata，不是 Rex 模块' });
+    if (source.length > 5 * 1024 * 1024) return sendJson(res, 400, { error: '模块过大（>5MB）' });
+    try { new vm.Script(source); } catch (e) { return sendJson(res, 400, { error: '语法错误: ' + e.message }); }
+    let filename = String(body.filename || '').trim().replace(/[^A-Za-z0-9._-]/g, '');
+    if (!filename.endsWith('.js')) filename = (filename || 'custom-module') + '.js';
+    const dest = path.join(ROOT, 'modules', filename);
+    fs.writeFileSync(dest + '.tmp', source);
+    fs.renameSync(dest + '.tmp', dest);
+    let mod;
+    try {
+      // 先用临时 id 加载拿到真实 metadata.id
+      const probe = new RexModule(dest, { dataDir: DATA, globalParams: {} });
+      const id = probe.metadata.id;
+      if (MODULE_FILES[id]) { fs.unlinkSync(dest); return sendJson(res, 400, { error: '模块 id 与内置模块冲突: ' + id }); }
+      config.customModules ||= {};
+      config.customModules[id] = filename;
+      config.modules[id] ||= { enabled: true, globalParams: {} };
+      mod = loadModule(id, filename);
+      saveConfig();
+      cache.clear();
+      return sendJson(res, 200, { ok: true, id, title: mod.metadata.title, version: mod.metadata.version });
+    } catch (e) {
+      try { fs.unlinkSync(dest); } catch { /* ignore */ }
+      return sendJson(res, 400, { error: '模块加载失败: ' + e.message });
+    }
+  }
+  if (pathname === '/api/panel/module/delete' && req.method === 'POST') {
+    const body = await readBody(req);
+    const file = config.customModules?.[body.id];
+    if (!file) return sendJson(res, 400, { error: '只能删除导入的模块' });
+    delete config.customModules[body.id];
+    delete modules[body.id];
+    delete config.modules[body.id];
+    try { fs.unlinkSync(path.join(ROOT, 'modules', file)); } catch { /* ignore */ }
+    saveConfig();
+    cache.clear();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/panel/user/delete' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (config.users.length <= 1) return sendJson(res, 400, { error: '不能删除最后一个账号' });
+    const before = config.users.length;
+    config.users = config.users.filter(u => u.id !== body.id && u.name !== body.name);
+    if (config.users.length === before) return sendJson(res, 404, { error: '账号不存在' });
+    saveConfig();
+    return sendJson(res, 200, { ok: true });
   }
   if (pathname === '/api/panel/user' && req.method === 'POST') {
     const body = await readBody(req);
@@ -1597,9 +1847,12 @@ tbody tr{transition:.15s}tbody tr:hover{background:#f7f8fc}
 .mods{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 .mod{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0;backdrop-filter:blur(12px);transition:.18s;display:flex;flex-direction:column}
 .mod{box-shadow:0 4px 18px rgba(28,30,60,.05)}.mod:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(28,30,60,.10)}
-.modhead{display:flex;flex-direction:column;align-items:flex-start;gap:9px;margin-bottom:10px}
+.modhead{display:flex;flex-direction:column;align-items:center;gap:9px;margin-bottom:10px}
+.badges{display:flex;flex-wrap:nowrap;gap:5px;align-items:center;justify-content:center}
+.badges .badge{margin:0;white-space:nowrap}
+img.modicon{object-fit:contain;background:#fff}
 .modicon{width:46px;height:46px;border-radius:14px;flex:0 0 46px;object-fit:cover;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#fff;box-shadow:0 6px 16px rgba(28,30,60,.15)}
-.modhead .tt{min-width:0;width:100%}
+.modhead .tt{min-width:0;width:100%;text-align:center}
 .modhead .tt b{font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .modhead .tt span{color:var(--mut);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .switch{position:relative;display:inline-block;width:46px;height:26px;flex:none;cursor:pointer}
@@ -1612,7 +1865,7 @@ tbody tr{transition:.15s}tbody tr:hover{background:#f7f8fc}
 .pbody{display:none}
 .pbody.open{display:block}
 label.fl{display:block;font-size:13px;color:var(--mut);margin:12px 0 6px}
-input[type=text],input[type=password],select{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;transition:.18s}
+textarea{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:13px;font-family:ui-monospace,Menlo,monospace;outline:none}input[type=text],input[type=password],select{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;transition:.18s}
 input:focus,select:focus{border-color:var(--acc1);box-shadow:0 0 0 3px rgba(124,92,255,.25)}
 small.d{color:var(--mut);font-size:12px;display:block;margin-top:5px;line-height:1.6}
 button.act{background:var(--grad);color:#fff;border:0;border-radius:12px;padding:11px 24px;font-size:14.5px;cursor:pointer;margin-top:16px;box-shadow:0 8px 20px rgba(124,92,255,.38);transition:.18s}
@@ -1621,6 +1874,13 @@ button.act:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(124,92,2
 .users{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px}
 .userchip{display:flex;align-items:center;gap:9px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:6px 16px 6px 7px;font-size:14px;cursor:pointer;color:inherit;font-family:inherit}
 .userchip.sel{border-color:var(--acc1);box-shadow:0 0 0 2px rgba(109,92,255,.25);font-weight:700}
+.useradd{width:40px;height:40px;border-radius:50%;border:1.5px dashed var(--acc1);background:rgba(124,92,255,.08);color:#6d4aff;font-size:22px;line-height:1;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:center;transition:.15s}
+.useradd:hover{background:rgba(124,92,255,.18)}
+button.danger{background:rgba(229,72,108,.1);color:var(--bad);border:1px solid rgba(229,72,108,.35);border-radius:10px;padding:7px 16px;font-size:13px;cursor:pointer;font-family:inherit}
+button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 22px;font-size:14px;cursor:pointer;font-family:inherit;margin-top:16px;margin-right:10px}
+.entrypick{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;max-height:320px;overflow:auto;padding:4px}
+.entrypick label{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;cursor:pointer}
+.kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #eef0f6;font-size:14px}.kv span{color:var(--mut)}
 .userchip .av{width:28px;height:28px;border-radius:50%;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff}
 .loginwrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
 .logincard{width:100%;max-width:400px;background:#fff;border:1px solid var(--line);border-radius:26px;padding:38px 34px;box-shadow:0 24px 60px rgba(28,30,60,.14);text-align:center}
@@ -1659,14 +1919,15 @@ modules:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="cur
 users:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>',
 logs:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>',
 diag:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
+library:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
 update:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>'};
-const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块与填写参数'],['users','账号','面板密码与播放账号'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级'],['logs','日志','最近 100 条请求']];
+const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块与填写参数'],['library','媒体库','组合建库、缓存与预加载'],['users','账号','面板密码与播放账号'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级'],['logs','日志','最近 100 条请求']];
 const PLAY='<svg width="46%" height="46%" viewBox="0 0 24 24" fill="#fff"><path d="M8 5.5v13l11-6.5z"/></svg>';
 const GRADS=['linear-gradient(135deg,#7c5cff,#3b82f6)','linear-gradient(135deg,#ec4899,#8b5cf6)','linear-gradient(135deg,#06b6d4,#3b82f6)','linear-gradient(135deg,#f59e0b,#ef4444)','linear-gradient(135deg,#10b981,#06b6d4)','linear-gradient(135deg,#8b5cf6,#ec4899)'];
 function stat(ic,grad,val,label){return '<div class="stat"><div class="ic" style="background:'+grad+'">'+ic+'</div><b>'+val+'</b><span>'+label+'</span></div>'}
 function modIcon(m,i){
   const letter=esc((m.title||'?').replace(/^xn·/,'').slice(0,1));
-  if(m.icon)return '<img class="modicon" src="'+esc(m.icon)+'" onerror="this.outerHTML=\\'<div class=modicon style=&quot;background:'+GRADS[i%6]+'&quot;>'+letter+'</div>\\'">';
+  if(m.icon)return '<img class="modicon" referrerpolicy="no-referrer" src="'+esc(m.icon)+'" onerror="this.outerHTML=\\'<div class=modicon style=&quot;background:'+GRADS[i%6]+'&quot;>'+letter+'</div>\\'">';
   return '<div class="modicon" style="background:'+GRADS[i%6]+'">'+letter+'</div>';
 }
 async function render(){
@@ -1694,8 +1955,8 @@ async function render(){
       +o.interfaces.map(i=>'<tr><td><b>'+esc(i.name)+'</b></td><td class="mono copy" title="点击复制" onclick="navigator.clipboard&&navigator.clipboard.writeText(\\''+esc(i.url)+'\\');this.style.color=\\'#34d399\\'">'+esc(i.url)+'</td><td style="color:var(--mut)">'+esc(i.desc)+'</td></tr>').join('')
       +'</tbody></table></div>';
     h+='<div class="card"><h3><span class="bar"></span>模块状态</h3><p class="hint">共 '+S.modules.length+' 个模块，启停与参数在「模块管理」里改。</p><div class="mods">'
-      +S.modules.map((m,i)=>'<div class="mod"><div class="modhead">'+modIcon(m,i)+'<div class="tt"><b>'+esc(m.title)+'</b><span>'+esc(m.id)+'</span></div></div>'
-        +'<div><span class="badge">v'+esc(m.version)+'</span><span class="badge gray">'+esc(m.contentType||'video')+'</span>'
+      +S.modules.map((m,i)=>'<div class="mod"><div class="modhead">'+modIcon(m,i)+'<div class="tt"><b>'+esc(m.title)+'</b><span>'+esc(m.id)+' · v'+esc(m.version)+'</span></div></div>'
+        +'<div class="badges"><span class="badge gray">'+esc(m.contentType||'video')+'</span>'
         +(m.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div></div>').join('')
       +'</div></div>';
   }
@@ -1703,7 +1964,7 @@ async function render(){
     h+='<div class="mods">'+S.modules.map((mod,i)=>{
       let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b>'+esc(mod.title)+'</b><span>'+esc(mod.id)+' · v'+esc(mod.version)+'</span></div>'
         +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+'><i></i></label></div>';
-      c+='<div><span class="badge">'+esc(mod.contentType||'video')+'</span>'+(mod.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div>';
+      c+='<div class="badges"><span class="badge">'+esc(mod.contentType||'video')+'</span>'+(mod.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div>';
       if(mod.globalParams.length){
         c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
         for(const p of mod.globalParams){
@@ -1714,13 +1975,48 @@ async function render(){
         }
         c+='</div>';
       }
-      c+='<div style="flex:1"></div><button class="act" onclick="saveModule(\\''+mod.id+'\\')">保存</button></div>';
+      c+='<div style="flex:1"></div><button class="act" onclick="saveModule(\\''+mod.id+'\\')">保存</button>'
+        +(mod.custom?'<button class="danger" style="margin-top:10px" onclick="delModule(\\''+mod.id+'\\')">删除导入模块</button>':'')+'</div>';
       return c;
     }).join('')+'</div>';
+    h+='<div class="card" style="margin-top:20px"><h3><span class="bar"></span>导入自备模块</h3><p class="hint">粘贴 Forward / Rex 格式模块源码，导入后其入口会出现在媒体库列表中。</p>'
+      +'<label class="fl">文件名（可选）</label><input id="impname" type="text" placeholder="my-module.js">'
+      +'<label class="fl">模块源码</label><textarea id="impsrc" rows="8" placeholder="粘贴模块源码…"></textarea>'
+      +'<button class="act" onclick="importModule()">导入模块</button></div>';
+  }
+  if(tab==='library'){
+    const c=S.cache||{cats:{}},cats=c.cats||{};
+    const catName={list:'列表缓存',detail:'详情缓存',search:'搜索缓存',cover:'封面缓存',resource:'取址缓存'};
+    const fmtB=b=>b>1048576?(b/1048576).toFixed(1)+' MB':b>1024?(b/1024).toFixed(1)+' KB':b+' B';
+    h+='<div class="card"><h3><span class="bar"></span>组合建库</h3><p class="hint">像 Rex 模块一样自由组合：多选模块入口（可跨模块），起名创建，组合库会在 Emby / Subsonic / Audiobookshelf 里作为独立库出现。</p>'
+      +'<label class="fl">库名</label><input id="comboname" type="text" placeholder="例如：我的精选">'
+      +'<label class="fl">选择入口</label><div class="entrypick">'
+      +(S.entries||[]).map((e,i)=>'<label><input type="checkbox" class="comboentry" value="'+i+'"><span>'+esc(e.moduleTitle.replace(/^xn·/,''))+' · '+esc(e.title)+'</span></label>').join('')
+      +'</div><button class="act" onclick="createCombo()">+ 新建组合库</button>'
+      +((S.combos||[]).length?'<div style="margin-top:18px">'+S.combos.map(cb=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(cb.name)+'</b> · '+(cb.entries||[]).length+' 个入口</span><button class="danger" onclick="delCombo(\\''+cb.id+'\\')">删除</button></div>').join('')+'</div>':'')
+      +'</div>';
+    h+='<div class="card"><h3><span class="bar"></span>数据缓存</h3><p class="hint">列表 5 分钟、详情 10 分钟、搜索 5 分钟、取址 15 分钟；播放解析命中缓存时出声最快。</p>'
+      +'<div class="kv"><span>缓存条目</span><b>'+c.count+'</b></div>'
+      +'<div class="kv"><span>占用空间（估算）</span><b>'+fmtB(c.bytes||0)+'</b></div>'
+      +'<div class="kv"><span>命中 / 未命中</span><b>'+c.hits+' / '+c.misses+'</b></div>'
+      +Object.keys(catName).map(k=>'<div class="kv"><span>'+catName[k]+'</span><b>'+(cats[k]?.count||0)+' 条 · '+fmtB(cats[k]?.bytes||0)+' · 命中 '+(cats[k]?.hits||0)+'</b></div>').join('')
+      +'<button class="ghost" onclick="cacheRefresh()">刷新全部库</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-top:16px" onclick="cacheClear()">一键清理缓存</button></div>';
+    const pl=S.preload||{};
+    h+='<div class="card"><h3><span class="bar"></span>下一首 / 下一集预加载</h3><p class="hint">当前开始播放即后台预解析下一首/下一集取址（只 1 个），连播切歌秒开。</p>'
+      +'<div style="display:flex;align-items:center;gap:14px"><label class="switch"><input type="checkbox" id="preloadsw"'+(pl.enabled?' checked':'')+' onchange="setPreload(this.checked)"><i></i></label>'
+      +'<span>已触发 '+(pl.triggered||0)+' 次 · 命中 '+(pl.hits||0)+' 次</span></div>'
+      +((pl.last||[]).length?'<div style="margin-top:14px">'+pl.last.map(r=>'<div class="kv"><span>'+esc(r.from)+' → '+esc(r.next)+'</span><b>'+(r.ok===null?'预加载中':r.ok?'已就绪':'失败')+'</b></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有预加载记录，播放一首后这里会显示。</p>')
+      +'</div>';
+    const mu=S.moduleUpdate||{};
+    h+='<div class="card"><h3><span class="bar"></span>模块包</h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
+      +'<div class="kv"><span>已加载模块</span><b>'+S.modules.map(m=>esc(m.title)+' '+esc(m.version)).join('、')+'</b></div>'
+      +'<div class="kv"><span>上次检查</span><b>'+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</b></div>'
+      +((mu.results||[]).length?mu.results.map(r=>'<div class="kv"><span>'+esc(r.id)+' '+esc(r.current)+(r.latest?' → '+esc(r.latest):'')+'</span><b>'+esc(r.status)+'</b></div>').join(''):'')
+      +'<button class="act" onclick="checkModuleUpdate()">检查模块更新</button></div>';
   }
   if(tab==='users'){
     h+='<div class="two"><div class="card"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点账号标签可填入用户名改密。</p>'
-      +'<div class="users">'+S.users.map(u=>'<button type="button" class="userchip" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'+esc(u.name)+'</button>').join('')+'</div>'
+      +'<div class="users">'+S.users.map(u=>'<span style="display:inline-flex;gap:6px;align-items:center"><button type="button" class="userchip" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'+esc(u.name)+'</button><button type="button" class="danger" onclick="delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button></span>').join('')+'<button type="button" class="useradd" title="新建账号" aria-label="新建账号" onclick="newUser()">+</button></div>'
       +'<label class="fl">用户名</label><input id="un" type="text">'
       +'<label class="fl">密码（新建或改密）</label><input id="up" type="password">'
       +'<button class="act" onclick="saveUser()">保存账号</button></div>'
@@ -1770,11 +2066,21 @@ async function render(){
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()});if(r.token)localStorage.setItem('panelToken',r.token);render()}catch(e){alert('登录失败：密码不对')}}
 async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
 function toggleParams(btn){const body=btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2)}
+function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
 function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));el.classList.add('sel');document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
 async function saveUser(){await api('/api/panel/user','POST',{name:document.getElementById('un').value,password:document.getElementById('up').value});alert('已保存');render()}
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
+async function createCombo(){const idx=[...document.querySelectorAll('.comboentry:checked')].map(x=>S.entries[Number(x.value)]);const name=document.getElementById('comboname').value.trim();if(!name)return alert('先填库名');if(!idx.length)return alert('至少选一个入口');const r=await api('/api/panel/combo','POST',{name,entries:idx.map(e=>({moduleId:e.moduleId,entryId:e.entryId}))});alert(r.error?'创建失败：'+r.error:'组合库已创建');render()}
+async function delCombo(id){if(!confirm('删除这个组合库？'))return;await api('/api/panel/combo/delete','POST',{id});render()}
+async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
+async function cacheRefresh(){await api('/api/panel/cache/refresh','POST',{});alert('已开始刷新全部库');render()}
+async function setPreload(enabled){await api('/api/panel/preload','POST',{enabled});render()}
+async function checkModuleUpdate(){const r=await api('/api/panel/modules/check-update','POST',{});alert(r.error?'检查失败：'+r.error:'检查完成');render()}
+async function importModule(){const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value});alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+' v'+r.version);render()}
+async function delModule(id){if(!confirm('删除这个导入模块？'))return;const r=await api('/api/panel/module/delete','POST',{id});alert(r.error?'删除失败：'+r.error:'已删除');render()}
+async function delUser(id,name){if(!confirm('删除账号 '+name+'？'))return;const r=await api('/api/panel/user/delete','POST',{id,name});alert(r.error?'删除失败：'+r.error:'已删除');render()}
 async function checkUpdate(){UPD=null;UPDERR='';try{const r=await api('/api/panel/check-update','POST',{});if(r.error)UPDERR='检查失败：'+r.error;else UPD=r}catch(e){UPDERR='检查失败：连不上更新源'}render()}
 async function doUpdateUrl(url){if(!url)return alert('没有更新包地址');if(!confirm('确定更新？服务会重启十几秒'))return;try{const r=await api('/api/panel/update','POST',{url});if(r.error)return alert('更新失败：'+r.error);alert('已更新 '+r.updated.join('、')+'，服务重启中，十几秒后刷新页面')}catch(e){alert('更新请求失败，服务可能已在重启，稍等刷新')}}
 render();

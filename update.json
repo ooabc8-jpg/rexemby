@@ -1,5 +1,5 @@
 {
-  "version": "0.3.3",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.3.3/rexemby-v0.3.3.tgz",
-  "notes": "账号页：播放账号在上、面板密码在下，账号标签可点击填入改密。"
+  "version": "0.4.0",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.0/rexemby-v0.4.0.tgz",
+  "notes": "新增：组合建库、数据缓存统计与清理、下一首/下一集预加载、模块包从 hub 自动更新、账号删除、导入自备模块。"
 }
