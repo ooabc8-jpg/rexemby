@@ -1,5 +1,5 @@
 {
-  "version": "0.5.2",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.2/rexemby-v0.5.2.tgz",
-  "notes": "修复面板一直加载中：模块操作按钮脚本换行转义错误导致整页脚本失效；加载 10 秒超时显示错误与重试。"
+  "version": "0.5.3",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.3/rexemby-v0.5.3.tgz",
+  "notes": "面板内网易云扫码登录：弹窗出二维码，扫码确认后凭据自动写回服务端；其他平台登录页只认 Rex 回调，可能需粘贴 Cookie。"
 }

@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.5.2';
+const APP_VERSION = '0.5.3';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1955,6 +1955,164 @@ async function checkForUpdate(manifestUrl) {
     url: String(m.url), notes: String(m.notes || ''), manifestUrl: String(manifestUrl),
   };
 }
+// ---------- 网易云扫码登录（面板内） ----------
+// rex-auth 登录页只认 rex:// 回调，面板打开会被拒；改为服务端直连网易云
+// QR 接口：unikey 取码 -> 面板弹窗出二维码 -> 轮询 client/login，
+// 成功后把 Cookie 写进模块 storage 的 ncm:loginCookie（与模块扫码登录同键同格式，
+// 同步登录状态即可显示已登录）。Cookie 不进日志、不回显给面板。
+const neteaseQrSessions = new Map(); // session -> {moduleId, unikey, cookie, exp}
+const WY_QR_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+async function wyQrFetch(pathname, body, cookie) {
+  const headers = { Referer: 'https://music.163.com/', 'User-Agent': WY_QR_UA, 'Content-Type': 'application/x-www-form-urlencoded' };
+  if (cookie) headers.Cookie = cookie;
+  const res = await fetch('https://music.163.com' + pathname, {
+    method: 'POST', headers, body, signal: AbortSignal.timeout(15000),
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* 非 JSON 时按失败处理 */ }
+  const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  return { json, setCookies };
+}
+function cookieJarString(setCookies, only) {
+  const jar = {};
+  for (const line of setCookies || []) {
+    const first = String(line).split(';')[0];
+    const eq = first.indexOf('=');
+    if (eq <= 0) continue;
+    const name = first.slice(0, eq).trim();
+    const value = first.slice(eq + 1).trim();
+    if (value && (!only || only.includes(name))) jar[name] = value;
+  }
+  return Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
+}
+// 最小 QR 编码器：Byte 模式、版本 4、纠错 L（容量 78 字节，登录 URL 71 字节够用），
+// 服务端直接出 SVG，不把 unikey 发给第三方二维码服务。
+function qrSvg(text) {
+  const bytes = [...Buffer.from(text, 'utf8')];
+  if (bytes.length > 78) throw new Error('二维码内容太长');
+  const DATA_CW = 80, EC_CW = 20, SIZE = 33;
+  const bits = [];
+  const push = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  push(0b0100, 4); push(bytes.length, 8);
+  for (const b of bytes) push(b, 8);
+  push(0, Math.min(4, DATA_CW * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) data.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
+  for (let pad = 0xec; data.length < DATA_CW; pad ^= 0xec ^ 0x11) data.push(pad);
+  // Reed-Solomon（GF(256)，本原多项式 0x11d）
+  const exp = new Array(512), log = new Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+  for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+  const gmul = (a, b) => (a && b) ? exp[log[a] + log[b]] : 0;
+  let gen = [1];
+  for (let i = 0; i < EC_CW; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= gmul(gen[j], exp[i]); }
+    gen = next;
+  }
+  const ecc = new Array(EC_CW).fill(0);
+  for (const d of data) {
+    const factor = d ^ ecc.shift(); ecc.push(0);
+    if (factor) for (let i = 0; i < EC_CW; i++) ecc[i] ^= gmul(gen[i + 1], factor);
+  }
+  const codewords = data.concat(ecc);
+  const mod = Array.from({ length: SIZE }, () => new Array(SIZE).fill(null));
+  const set = (r, c, v) => { if (r >= 0 && r < SIZE && c >= 0 && c < SIZE) mod[r][c] = v; };
+  const finder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+      const ring = Math.max(Math.abs(r - 3), Math.abs(c - 3));
+      set(r0 + r, c0 + c, ring === 3 || ring <= 1 ? 1 : 0);
+    }
+  };
+  finder(0, 0); finder(0, SIZE - 7); finder(SIZE - 7, 0);
+  for (let i = 8; i < SIZE - 8; i++) { set(6, i, i % 2 === 0 ? 1 : 0); set(i, 6, i % 2 === 0 ? 1 : 0); }
+  // 对齐图案（版本 4 中心 6/26，除与定位图案重叠的三个角）
+  for (const r0 of [6, 26]) for (const c0 of [6, 26]) {
+    if ((r0 === 6 && c0 === 6) || (r0 === 6 && c0 === 26) || (r0 === 26 && c0 === 6)) continue;
+    for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++)
+      set(r0 + r, c0 + c, Math.max(Math.abs(r), Math.abs(c)) === 2 || (r === 0 && c === 0) ? 1 : 0);
+  }
+  set(SIZE - 8, 8, 1); // dark module
+  // 格式信息区先占位，避免数据填进去
+  for (let i = 0; i < 9; i++) { if (mod[8][i] === null) mod[8][i] = 0; if (mod[i][8] === null) mod[i][8] = 0; }
+  for (let i = 0; i < 8; i++) { mod[8][SIZE - 1 - i] = 0; mod[SIZE - 1 - i][8] = 0; }
+  mod[SIZE - 8][8] = 1;
+  // 数据填充（之字形，掩码 0：(r+c) 偶数翻转）
+  let bitIdx = 0;
+  const totalBits = codewords.length * 8;
+  for (let col = SIZE - 1; col > 0; col -= 2) {
+    if (col === 6) col = 5;
+    for (let i = 0; i < SIZE; i++) {
+      const upward = col > 6 ? ((SIZE - 1 - col) / 2) % 2 === 0 : ((5 - col) / 2) % 2 === 1;
+      const r = upward ? SIZE - 1 - i : i;
+      for (const c of [col, col - 1]) {
+        if (mod[r][c] !== null) continue;
+        let bit = 0;
+        if (bitIdx < totalBits) bit = (codewords[bitIdx >> 3] >>> (7 - (bitIdx & 7))) & 1;
+        bitIdx++;
+        if ((r + c) % 2 === 0) bit ^= 1;
+        mod[r][c] = bit;
+      }
+    }
+  }
+  // 格式信息：纠错 L=01、掩码 000，BCH(15,5) 后异或 0x5412
+  const fmtData = 0b01000;
+  let rem = fmtData;
+  for (let i = 0; i < 10; i++) rem = (rem << 1) ^ (((rem >>> 9) & 1) ? 0x537 : 0);
+  const fmt = ((fmtData << 10) | (rem & 0x3ff)) ^ 0x5412;
+  const fmtBit = i => (fmt >>> i) & 1;
+  for (let i = 0; i <= 5; i++) mod[8][i] = fmtBit(14 - i);
+  mod[8][7] = fmtBit(8); mod[8][8] = fmtBit(7); mod[7][8] = fmtBit(6);
+  for (let i = 0; i <= 5; i++) mod[5 - i][8] = fmtBit(5 - i);
+  for (let i = 0; i < 8; i++) mod[8][SIZE - 1 - i] = fmtBit(i);
+  for (let i = 0; i < 7; i++) mod[SIZE - 1 - i][8] = fmtBit(14 - i);
+  mod[SIZE - 8][8] = 1;
+  const quiet = 2, dim = SIZE + quiet * 2;
+  let path = '';
+  for (let r = 0; r < SIZE; r++) for (let c = 0; c < SIZE; c++)
+    if (mod[r][c]) path += 'M' + (c + quiet) + ' ' + (r + quiet) + 'h1v1h-1z';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + ' ' + dim + '" width="240" height="240" shape-rendering="crispEdges"><rect width="' + dim + '" height="' + dim + '" fill="#fff"/><path d="' + path + '" fill="#111"/></svg>';
+}
+async function neteaseQrStart(moduleId) {
+  const { json, setCookies } = await wyQrFetch('/api/login/qrcode/unikey?type=1', 'type=1');
+  const unikey = json && (json.unikey || (json.data && json.data.unikey));
+  if (!unikey) throw new Error('网易云取二维码失败，请稍后再试或粘贴 Cookie 登录');
+  const session = crypto.randomBytes(16).toString('hex');
+  neteaseQrSessions.set(session, {
+    moduleId, unikey: String(unikey),
+    cookie: cookieJarString(setCookies), exp: Date.now() + 3 * 60 * 1000,
+  });
+  for (const [k, v] of neteaseQrSessions) if (v.exp < Date.now()) neteaseQrSessions.delete(k);
+  return { session, svg: qrSvg('https://music.163.com/login?codekey=' + encodeURIComponent(unikey)) };
+}
+async function neteaseQrStatus(session) {
+  const rec = neteaseQrSessions.get(session);
+  if (!rec || rec.exp < Date.now()) { neteaseQrSessions.delete(session); return { state: 'expired', message: '二维码已过期，请重新打开' }; }
+  const body = 'key=' + encodeURIComponent(rec.unikey) + '&type=1';
+  const { json, setCookies } = await wyQrFetch('/api/login/qrcode/client/login', body, rec.cookie);
+  const code = json && typeof json.code === 'number' ? json.code : -1;
+  if (code === 801) return { state: 'waiting', message: '用网易云音乐 App 扫码' };
+  if (code === 802) return { state: 'scanned', message: '已扫码，请在手机上确认登录' };
+  if (code === 800) { neteaseQrSessions.delete(session); return { state: 'expired', message: '二维码已过期，请重新打开' }; }
+  if (code === 803) {
+    // 803 的 Cookie 在 Set-Cookie 头里；只挑登录必需项，格式与模块扫码登录一致
+    let ck = cookieJarString(setCookies, ['MUSIC_U', '__csrf', 'NMTID']);
+    if (!/(^|;\s*)MUSIC_U=/.test(ck) && json.cookie) ck = String(json.cookie);
+    neteaseQrSessions.delete(session);
+    if (!/(^|;\s*)MUSIC_U=/.test(ck)) return { state: 'pending', message: '已确认，但没取到登录 Cookie，请重新扫码' };
+    const mod = modules[rec.moduleId];
+    if (!mod || !mod.storage) return { state: 'pending', message: '模块不存在，登录未保存' };
+    mod.storage.set('ncm:loginCookie', ck);
+    cache.clear();
+    console.log('[netease-qr] 登录成功，凭据已写入模块 storage:', rec.moduleId);
+    return { state: 'success', message: '网易云登录成功' };
+  }
+  // -462 等验证/风控码：不判过期，继续轮询等用户处理
+  return { state: 'pending', message: '等待确认中（' + code + '），若一直不动请重新打开二维码' };
+}
+
 function panelAuthed(req) {
   const cookie = req.headers.cookie || '';
   const m = cookie.match(/panel=([^;]+)/);
@@ -2021,7 +2179,7 @@ async function panelApi(req, res, url, pathname) {
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
         custom: !!config.customModules?.[id], hub: !!HUB_MODULES[id],
-        actions: (mod.metadata.globalActions || []).map(a => ({ id: a.id, title: a.title, functionName: a.functionName })),
+        actions: (mod.metadata.globalActions || []).map(a => ({ id: a.id, title: a.title, functionName: a.functionName, qrLogin: id === 'xiaen.music' && a.id === 'login-wy' })),
         enabled: config.modules[id]?.enabled !== false,
         globalParams: (mod.metadata.globalParams || []).map(p => ({
           name: p.name, title: p.title, type: p.type, description: p.description || '',
@@ -2048,6 +2206,17 @@ async function panelApi(req, res, url, pathname) {
     }
     saveConfig();
     return sendJson(res, 200, { ok: true });
+  }
+  if (pathname === '/api/panel/netease-qr/start' && req.method === 'POST') {
+    const body = await readBody(req);
+    if (!modules[body.id]) return sendJson(res, 404, { error: 'module not found' });
+    try { return sendJson(res, 200, { ok: true, ...(await neteaseQrStart(body.id)) }); }
+    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 200) }); }
+  }
+  if (pathname === '/api/panel/netease-qr/status' && req.method === 'POST') {
+    const body = await readBody(req);
+    try { return sendJson(res, 200, { ok: true, ...(await neteaseQrStatus(String(body.session || ''))) }); }
+    catch (e) { return sendJson(res, 200, { ok: true, state: 'pending', message: '查询失败，继续等待…' }); }
   }
   if (pathname === '/api/panel/module/action' && req.method === 'POST') {
     const body = await readBody(req);
@@ -2077,7 +2246,7 @@ async function panelApi(req, res, url, pathname) {
           if (!u.searchParams.has('callback')) u.searchParams.set('callback', callback);
           openUrl = u.toString();
         } catch { openUrl = web.url; }
-        note = '已打开登录页：扫码/短信登录成功后凭据会自动写回 RexEmby（15 分钟内有效）；若登录页没有自动跳回，请回面板点「同步登录状态」确认，或在模块参数里粘贴 Cookie 登录。';
+        note = '已打开登录页：这类登录页只认 Rex 的回调，在面板打开可能无法把凭据写回 RexEmby；若没跳回，请在模块参数里粘贴 Cookie 登录（网易云请用面板扫码）。';
       }
       const alerts = interactions.filter(i => i.type === 'alert').map(i => i.message || i.title || '').filter(Boolean);
       const message = (result && typeof result === 'object' && result.message) || (typeof result === 'string' ? result : '') || alerts.join('\n') || '已执行';
@@ -2381,6 +2550,7 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
   .stats3{gap:10px}.stats3 .stat{padding:13px 10px;border-radius:14px}.stats3 .stat .ic{width:32px;height:32px;border-radius:10px;margin-bottom:9px}.stats3 .stat .ic svg{width:16px;height:16px}.stats3 .stat b{font-size:19px}.stats3 .stat span{font-size:11.5px}
   table{font-size:13px}td,th{padding:9px 8px}
 }
+.qrmask{position:fixed;inset:0;background:rgba(20,22,40,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px}.qrcard{background:#fff;border-radius:20px;padding:26px;text-align:center;max-width:340px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.3)}.qrcard h3{margin:0 0 6px;font-size:18px}.qrcard p{color:var(--mut);font-size:14px;margin:8px 0;line-height:1.6}.qrcard svg{width:240px;height:240px;max-width:100%}
 </style></head><body>
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
@@ -2574,7 +2744,15 @@ async function saveUser(){await api('/api/panel/user','POST',{name:document.getE
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
-async function runAction(id,actionId){try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\\n\\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
+async function runAction(id,actionId){const mod=S.modules.find(m=>m.id===id);const act=mod&&(mod.actions||[]).find(a=>a.id===actionId);if(act&&act.qrLogin)return openNeteaseQr(id);try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\\n\\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
+let qrTimer=null;
+function closeQr(){if(qrTimer)clearInterval(qrTimer);qrTimer=null;const el=document.getElementById('qrmask');if(el)el.remove()}
+async function openNeteaseQr(id){closeQr();const mask=document.createElement('div');mask.id='qrmask';mask.className='qrmask';mask.innerHTML='<div class="qrcard"><h3>登录网易云音乐</h3><p id="qrmsg">正在取二维码…</p><div id="qrimg"></div><button class="ghost" style="width:100%;margin-top:14px" onclick="closeQr()">取消</button></div>';document.body.appendChild(mask);
+try{const r=await api('/api/panel/netease-qr/start','POST',{id});if(r.error||!r.svg)throw new Error(r.error||'取二维码失败');document.getElementById('qrimg').innerHTML=r.svg;document.getElementById('qrmsg').textContent='用网易云音乐 App 扫码登录';
+qrTimer=setInterval(async()=>{try{const st=await api('/api/panel/netease-qr/status','POST',{session:r.session},10000);const msg=document.getElementById('qrmsg');if(!msg){closeQr();return}msg.textContent=st.message||'';
+if(st.state==='success'){closeQr();alert('网易云登录成功');render()}
+else if(st.state==='expired'){clearInterval(qrTimer);qrTimer=null;msg.innerHTML='二维码已过期 <a href="#" onclick="openNeteaseQr(\\''+id+'\\');return false">重新取码</a>'}}catch(e){}},2000);
+}catch(e){const msg=document.getElementById('qrmsg');if(msg)msg.textContent='取二维码失败：'+e.message+'。可改在模块参数里粘贴 Cookie 登录。'}}
 async function createCombo(){const idx=[...document.querySelectorAll('.comboentry:checked')].map(x=>S.entries[Number(x.value)]);const name=document.getElementById('comboname').value.trim();if(!name)return alert('先填库名');if(!idx.length)return alert('至少选一个入口');const r=await api('/api/panel/combo','POST',{name,entries:idx.map(e=>({moduleId:e.moduleId,entryId:e.entryId}))});alert(r.error?'创建失败：'+r.error:'组合库已创建');render()}
 async function delCombo(id){if(!confirm('删除这个组合库？'))return;await api('/api/panel/combo/delete','POST',{id});render()}
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
