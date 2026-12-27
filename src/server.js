@@ -312,6 +312,7 @@ async function cached(key, ttlMs, fn) {
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
     const value = await fn();
+    if (Array.isArray(value) && !value.length && !key.startsWith('res:')) return value;
     // 只估算大小，不对大列表做 JSON.stringify（同步 CPU 会卡事件循环）
     const bytes = Array.isArray(value) ? value.length * 512 : (value && typeof value === 'object' ? Object.keys(value).length * 256 : 128);
     cache.set(key, { at: Date.now(), value, bytes });
@@ -2205,6 +2206,17 @@ function credCookieVal(ck, name) {
 function storageCred(mod, key) {
   try { return unpackCredCookie(mod?.storage?.get(key)); } catch { return ''; }
 }
+function normalizeWyCookie(v) {
+  let ck = unpackCredCookie(v).replace(/^["'“”‘’]+/, '').replace(/["'“”‘’]+$/, '').trim();
+  ck = ck.replace(/^cookie\s*:\s*/i, '').replace(/\s*[;\n]\s*/g, '; ').replace(/\bMUSIC_U\s*=\s*/i, 'MUSIC_U=');
+  const i = ck.indexOf('MUSIC_U=');
+  if (i > 0) ck = ck.slice(i);
+  if (!ck.includes('MUSIC_U=')) {
+    const hex = ck.replace(/\s+/g, '');
+    if (/^[0-9a-fA-F]{32,}$/.test(hex)) return 'MUSIC_U=' + hex;
+  }
+  return ck;
+}
 function paramCred(id, name) {
   return unpackCredCookie(config.modules[id]?.globalParams?.[name]);
 }
@@ -2402,7 +2414,7 @@ async function panelApi(req, res, url, pathname) {
     if (body.globalParams || body.clearParams) {
       for (const [k, v] of Object.entries(body.globalParams || {})) {
         if (v === '' && /cookie|token|password|secret/i.test(k)) continue; // 空=不改敏感项
-        cfg.globalParams[k] = v;
+        cfg.globalParams[k] = (k === 'wy_cookie' && typeof v === 'string') ? normalizeWyCookie(v) : v;
       }
       for (const k of body.clearParams || []) {
         cfg.globalParams[k] = ''; // 账号登录区「清除」显式清 Cookie

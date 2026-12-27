@@ -1,5 +1,5 @@
 {
   "version": "0.6.4",
   "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.4/rexemby-v0.6.4.tgz",
-  "notes": "修复 Spotify 三个分区一直加载：嵌入页改走 embed.spotify.com 备用域名、单次 6 秒封顶、失败熔断快速返回，热门专辑空行兜底卡；账号登录新增 Spotify 卡片（粘贴 sp_dc Cookie，已登录标识）。"
+  "notes": "修复 Spotify 三个分区一直加载（embed 备用域名+熔断+专辑兜底卡）；账号登录新增 Spotify 卡片（粘贴 sp_dc，已登录标识）；网易云粘贴 Cookie 归一化、空分区不缓存、每日推荐接口备用域名重试与诊断日志。"
 }

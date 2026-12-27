@@ -110,7 +110,23 @@ async function httpRequest(opts) {
    }
   }
   if (!res) throw lastErr || new Error('spotify embed: all hosts in cooldown');
-  const buf = Buffer.from(await res.arrayBuffer());
+  let buf = Buffer.from(await res.arrayBuffer());
+  if (url.hostname === 'music.163.com' && url.pathname.includes('/discovery/recommend/songs')) {
+    let code = null, count = 0;
+    try { const j = JSON.parse(buf.toString('utf8')); code = j.code; count = Array.isArray(j.recommend) ? j.recommend.length : 0; } catch { /* 非 JSON */ }
+    console.log('[wy-recommend]', res.status, 'code=' + code, 'count=' + count);
+    if (code !== 200 || !count) {
+      try {
+        const alt = new URL(url); alt.hostname = 'interface.music.163.com';
+        const r2 = await fetch(alt, { method, headers: { ...headers, 'User-Agent': headers['User-Agent'] || headers['user-agent'] || 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15' }, body, signal: AbortSignal.timeout(8000) });
+        const buf2 = Buffer.from(await r2.arrayBuffer());
+        let code2 = null, count2 = 0;
+        try { const j2 = JSON.parse(buf2.toString('utf8')); code2 = j2.code; count2 = Array.isArray(j2.recommend) ? j2.recommend.length : 0; } catch { /* 非 JSON */ }
+        console.log('[wy-recommend] interface retry', r2.status, 'code=' + code2, 'count=' + count2);
+        if (count2) { res = r2; buf = buf2; }
+      } catch (e) { console.error('[wy-recommend] interface retry failed:', e.cause?.code || e.name || e.message); }
+    }
+  }
   if (buf.length > MAX_BODY) throw new Error('response too large');
   let data;
   if (opts.base64Data) data = buf.toString('base64');
