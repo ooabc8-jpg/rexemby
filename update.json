@@ -1,5 +1,5 @@
 {
-  "version": "0.5.6",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.6/rexemby-v0.5.6.tgz",
-  "notes": "面板内扫码登录 QQ/酷狗/咪咕，网易云加短信验证码登录。"
+  "version": "0.5.7",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.7/rexemby-v0.5.7.tgz",
+  "notes": "QQ/酷狗/咪咕扫码取码加重试和详细错误原因，登录 Worker 地址可配置（workers.dev 被拦截时填自定义域名）。"
 }

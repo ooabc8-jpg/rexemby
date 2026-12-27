@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.5.6';
+const APP_VERSION = '0.5.7';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2127,15 +2127,54 @@ const QR_PLATFORMS = {
   mg: { title: '登录咪咕音乐', hint: '用咪咕音乐 App 扫码', page: '/migu', cookieKey: 'msMgCookie', srcKey: 'msCkSrcMg' },
 };
 const qrLoginSessions = new Map();
-async function loginWorkerFetch(pathname, platform) {
-  const res = await fetch(LOGIN_WORKER + pathname, {
-    headers: { 'User-Agent': WY_QR_UA, Referer: LOGIN_WORKER + (QR_PLATFORMS[platform]?.page || '/') },
-    signal: AbortSignal.timeout(20000),
-  });
-  const text = await res.text();
-  let json = null;
-  try { json = JSON.parse(text); } catch { /* 非 JSON 按失败处理 */ }
-  return { ok: res.ok, status: res.status, json };
+// workers.dev 在部分家庭网络被 DNS 污染/SNI 重置（飞牛实测：解析到异常 IP 连接超时，
+// 正确 IP 带 SNI 也被 ECONNRESET），重试治不好拦截，所以 Worker 地址可配置：
+// 给登录 Worker 绑自定义域名后在面板填入即可绕开。留空用默认 workers.dev 地址。
+function loginWorkerBase() {
+  const u = String(config.loginWorkerUrl || '').trim().replace(/\/+$/, '');
+  return u || LOGIN_WORKER;
+}
+function describeFetchError(e) {
+  const cause = (e && e.cause) || {};
+  const code = cause.code || (e && e.name === 'TimeoutError' ? 'TIMEOUT' : '') || '';
+  const detail = [code, cause.message || (e && e.message) || String(e)].filter(Boolean).join(' ');
+  let kind = '网络错误';
+  if (/CONNECT_TIMEOUT|ETIMEDOUT|TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT/.test(code)) kind = '连接超时';
+  else if (/ECONNRESET|UND_ERR_SOCKET/.test(code)) kind = '连接被重置';
+  else if (/ENOTFOUND|EAI_AGAIN/.test(code)) kind = 'DNS 解析失败';
+  else if (/ECONNREFUSED/.test(code)) kind = '连接被拒绝';
+  else if (/CERT|TLS|SSL/.test(code)) kind = 'TLS 证书/握手失败';
+  return { code, kind, detail: detail.slice(0, 160) };
+}
+async function loginWorkerFetch(pathname, platform, opts = {}) {
+  const base = loginWorkerBase();
+  const retries = opts.retries || 2;
+  const timeoutMs = opts.timeoutMs || 8000;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(base + pathname, {
+        headers: { 'User-Agent': WY_QR_UA, Referer: base + (QR_PLATFORMS[platform]?.page || '/') },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* 非 JSON 按失败处理 */ }
+      // 网关类错误值得重试，其余状态直接返回给调用方判断
+      if ([502, 503, 504].includes(res.status) && attempt < retries) { lastErr = new Error('HTTP ' + res.status); }
+      else return { ok: res.ok, status: res.status, json };
+    } catch (e) {
+      lastErr = e;
+    }
+    if (attempt < retries) await new Promise(r => setTimeout(r, 600 * attempt));
+  }
+  const d = describeFetchError(lastErr);
+  const host = (() => { try { return new URL(base).host; } catch { return base; } })();
+  console.log('[qr-login] 登录 Worker 请求失败', platform, pathname.split('?')[0], '重试', retries, '次:', d.detail);
+  const hint = host.endsWith('.workers.dev')
+    ? '。workers.dev 在当前网络可能被拦截（DNS 污染/连接重置），给登录 Worker 绑自定义域名后在模块参数里填「登录 Worker 地址」可绕开，或改粘贴 Cookie 登录'
+    : '。请确认登录 Worker 地址可达，或改粘贴 Cookie 登录';
+  throw new Error('连不上登录 Worker（' + host + '）：' + d.kind + '，已重试 ' + retries + ' 次（' + d.detail + '）' + hint);
 }
 function findKgToken(obj, depth) {
   const out = {};
@@ -2157,8 +2196,8 @@ async function qrLoginStart(moduleId, platform) {
   const conf = QR_PLATFORMS[platform];
   if (!conf) throw new Error('不支持的平台');
   const apiPath = platform === 'qq' ? '/api/qq/qrcode' : platform === 'kg' ? '/api/kg/qrcode' : '/api/mg/qrcode';
-  const { ok, json } = await loginWorkerFetch(apiPath, platform);
-  if (!ok || !json || !json.img) throw new Error((json && json.error) || '取二维码失败，请稍后再试或粘贴 Cookie 登录');
+  const { ok, status, json } = await loginWorkerFetch(apiPath, platform, { retries: 3, timeoutMs: 7000 });
+  if (!ok || !json || !json.img) throw new Error('登录 Worker 返回异常（HTTP ' + status + (json && json.error ? '：' + json.error : '，无二维码数据') + '），请稍后再试或粘贴 Cookie 登录');
   const session = crypto.randomBytes(16).toString('hex');
   qrLoginSessions.set(session, { moduleId, platform, data: json, exp: Date.now() + 3 * 60 * 1000 });
   for (const [k, v] of qrLoginSessions) if (v.exp < Date.now()) qrLoginSessions.delete(k);
@@ -2180,14 +2219,14 @@ async function qrLoginStatus(session) {
   if (!rec || rec.exp < Date.now()) { qrLoginSessions.delete(session); return { state: 'expired', message: '二维码已过期，请重新打开' }; }
   const d = rec.data;
   if (rec.platform === 'qq') {
-    const { json } = await loginWorkerFetch('/api/qq/poll?qrsig=' + encodeURIComponent(d.qrsig || ''), 'qq');
+    const { json } = await loginWorkerFetch('/api/qq/poll?qrsig=' + encodeURIComponent(d.qrsig || ''), 'qq', { retries: 2, timeoutMs: 4000 });
     if (!json || json.empty) return { state: 'pending', message: '等待扫码…' };
     if (json.status === 66) return { state: 'waiting', message: '用 QQ App 扫码' };
     if (json.status === 67) return { state: 'scanned', message: '已扫码，请在手机上确认登录' };
     if (json.status === 65) { qrLoginSessions.delete(session); return { state: 'expired', message: '二维码已过期，请重新打开' }; }
     if (json.status === 68) { qrLoginSessions.delete(session); return { state: 'expired', message: '已在手机上拒绝登录' }; }
     if (json.status === 0 && json.uin && json.sigx) {
-      const fin = await loginWorkerFetch('/api/qq/finish?uin=' + encodeURIComponent(json.uin) + '&sigx=' + encodeURIComponent(json.sigx), 'qq');
+      const fin = await loginWorkerFetch('/api/qq/finish?uin=' + encodeURIComponent(json.uin) + '&sigx=' + encodeURIComponent(json.sigx), 'qq', { retries: 3, timeoutMs: 6000 });
       if (!fin.ok || !fin.json || !fin.json.cookie) return { state: 'pending', message: '换凭据失败：' + ((fin.json && fin.json.error) || fin.status) };
       return qrLoginDone(session, rec, String(fin.json.cookie));
     }
@@ -2195,7 +2234,7 @@ async function qrLoginStatus(session) {
   }
   if (rec.platform === 'kg') {
     const q = '/api/kg/poll?key=' + encodeURIComponent(d.key || '') + '&dev=' + encodeURIComponent(d.dev || '') + '&uuid=' + encodeURIComponent(d.uuid || '');
-    const { json } = await loginWorkerFetch(q, 'kg');
+    const { json } = await loginWorkerFetch(q, 'kg', { retries: 2, timeoutMs: 4000 });
     const found = findKgToken((json && json.data) || json, 0);
     if (found.token && found.userid) return qrLoginDone(session, rec, 'token=' + found.token + '; userid=' + found.userid);
     const st = Number((json && json.data && json.data.status) ?? (json && json.status) ?? -1);
@@ -2204,7 +2243,7 @@ async function qrLoginStatus(session) {
   }
   // mg
   const q = '/api/mg/poll?sessionid=' + encodeURIComponent(d.sessionid || '') + '&cookies=' + encodeURIComponent(d.cookies || '');
-  const { json } = await loginWorkerFetch(q, 'mg');
+  const { json } = await loginWorkerFetch(q, 'mg', { retries: 2, timeoutMs: 4000 });
   if (!json || json.empty) return { state: 'pending', message: '等待扫码…' };
   if (json.status === 4074) return { state: 'waiting', message: '用咪咕音乐 App 扫码' };
   if (json.status === 4073) return { state: 'scanned', message: '已扫码，请在手机上确认登录' };
@@ -2215,7 +2254,7 @@ async function qrLoginStatus(session) {
       + '&cookies=' + encodeURIComponent(d.cookies || '')
       + '&callbackURL=' + encodeURIComponent(d.callbackURL || '')
       + '&relayState=' + encodeURIComponent(d.relayState || '');
-    const fin = await loginWorkerFetch(fq, 'mg');
+    const fin = await loginWorkerFetch(fq, 'mg', { retries: 3, timeoutMs: 6000 });
     if (!fin.ok || !fin.json || !fin.json.cookie) return { state: 'pending', message: '换凭据失败：' + ((fin.json && fin.json.error) || fin.status) };
     return qrLoginDone(session, rec, String(fin.json.cookie));
   }
@@ -2297,6 +2336,7 @@ async function panelApi(req, res, url, pathname) {
         libraryCount: allLibraries().length, itemCount: Object.keys(registry).length,
         cacheCount: cache.size, userCount: config.users.length,
         updateManifestUrl: config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL,
+        loginWorkerUrl: config.loginWorkerUrl || '', loginWorkerDefault: LOGIN_WORKER,
         interfaces: [
           { name: 'Emby', url: base, desc: '音乐 / 有声书 / 播客库' },
           { name: 'Navidrome Subsonic', url: base, desc: 'Rex 音乐原生界面' },
@@ -2357,16 +2397,28 @@ async function panelApi(req, res, url, pathname) {
     catch (e) { return sendJson(res, 200, { ok: true, state: 'pending', message: '查询失败，继续等待…' }); }
   }
 
+  if (pathname === '/api/panel/login-worker' && req.method === 'POST') {
+    const body = await readBody(req);
+    const u = String(body.url || '').trim().replace(/\/+$/, '');
+    if (u) {
+      let parsed = null;
+      try { parsed = new URL(u); } catch { /* 下面统一报错 */ }
+      if (!parsed || !/^https?:$/.test(parsed.protocol)) return sendJson(res, 200, { ok: false, error: '地址格式不对，填 https:// 开头的 Worker 自定义域名，留空用默认' });
+    }
+    config.loginWorkerUrl = u;
+    saveConfig();
+    return sendJson(res, 200, { ok: true, loginWorkerUrl: u });
+  }
   if (pathname === '/api/panel/qr-login/start' && req.method === 'POST') {
     const body = await readBody(req);
     if (!modules[body.id]) return sendJson(res, 404, { error: 'module not found' });
     try { return sendJson(res, 200, { ok: true, ...(await qrLoginStart(body.id, String(body.platform || ''))) }); }
-    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 200) }); }
+    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 400) }); }
   }
   if (pathname === '/api/panel/qr-login/status' && req.method === 'POST') {
     const body = await readBody(req);
     try { return sendJson(res, 200, { ok: true, ...(await qrLoginStatus(String(body.session || ''))) }); }
-    catch (e) { return sendJson(res, 200, { ok: true, state: 'pending', message: '查询失败，继续等待…' }); }
+    catch (e) { return sendJson(res, 200, { ok: true, state: 'pending', message: '查询失败，继续等待…（' + String(e.message || e).slice(0, 200) + '）' }); }
   }
   if (pathname === '/api/panel/netease-sms/send' && req.method === 'POST') {
     const body = await readBody(req);
@@ -2805,6 +2857,7 @@ async function render(){
         }
         if(!mod.globalParams.length)c+='<p class="hint" style="margin:6px 0">无参数</p>';
         if((mod.actions||[]).length){c+='<label class="fl" style="margin-top:14px">模块操作</label>'+mod.actions.map(a=>'<button type="button" class="act" style="width:100%;margin-top:8px;background:#eef0ff;color:#4f46e5;box-shadow:none" onclick="runAction(\\''+mod.id+'\\',\\''+a.id+'\\')">'+esc(a.title)+'</button>').join('');}
+        if(mod.id==='xiaen.music'){c+='<label class="fl" style="margin-top:14px">登录 Worker 地址</label><input id="loginworkerurl" type="text" value="'+esc((S.overview&&S.overview.loginWorkerUrl)||'')+'" placeholder="留空用默认 workers.dev 地址"><p class="hint" style="margin:6px 0">QQ / 酷狗 / 咪咕扫码走登录 Worker。workers.dev 在部分网络被拦截、取码一直失败时，给 Worker 绑自定义域名后填这里。</p><button type="button" class="ghost" style="width:100%" onclick="saveLoginWorker()">保存 Worker 地址</button>';}
         c+='<button class="act" style="width:100%;margin-top:14px" onclick="saveModule(\\''+mod.id+'\\')">保存</button></div>';
       }
       c+='<div style="flex:1"></div>'
@@ -2906,6 +2959,7 @@ async function saveUser(){await api('/api/panel/user','POST',{name:document.getE
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
   await api('/api/panel/module','POST',{id,enabled:document.getElementById('en-'+id).checked,globalParams:gp});alert('已保存');render()}
+async function saveLoginWorker(){try{const r=await api('/api/panel/login-worker','POST',{url:document.getElementById('loginworkerurl').value.trim()});if(r.error)return alert('保存失败：'+r.error);alert('已保存，再点扫码登录试试')}catch(e){alert('保存失败：'+e.message)}}
 async function runAction(id,actionId){const mod=S.modules.find(m=>m.id===id);const act=mod&&(mod.actions||[]).find(a=>a.id===actionId);if(act&&act.qrLogin)return openQrLogin(id,act.qrLogin,act.title);try{const r=await api('/api/panel/module/action','POST',{id,actionId});if(r.error)return alert('执行失败：'+r.error);if(r.openUrl)window.open(r.openUrl,'_blank');alert((r.message||'已执行')+(r.note?'\\n\\n'+r.note:''));render()}catch(e){alert('执行失败：'+e.message)}}
 let qrTimer=null;
 function closeQr(){if(qrTimer)clearInterval(qrTimer);qrTimer=null;const el=document.getElementById('qrmask');if(el)el.remove()}
