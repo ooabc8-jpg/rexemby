@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.4.2';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -682,6 +682,7 @@ const server = http.createServer(async (req, res) => {
     if ((m = pathname.match(/^\/Users\/[^/]+\/FavoriteItems\/([^/]+)$/))) {
       const d = ud(user.id, m[1]);
       d.favorite = req.method === 'POST';
+      if (d.favorite) d.favoriteAt = Date.now(); else delete d.favoriteAt;
       saveUserData();
       const rec = registry[m[1]];
       return sendJson(res, 200, rec ? toEmbyItem(rec, user.id, serverUrl, token).UserData : {});
@@ -784,6 +785,30 @@ function subAlbum(rec, userId, songs) {
     ...(songs ? { song: songs } : {}),
   };
 }
+const FAVORITES_PLAYLIST_ID = 'rx-favorites';
+function starredRecs(userId) {
+  return Object.entries(userData[userId] || {})
+    .filter(([id, d]) => d.favorite && registry[id])
+    .sort((a, b) => (b[1].favoriteAt || 0) - (a[1].favoriteAt || 0))
+    .map(([id]) => registry[id]);
+}
+function starredSongs(userId) {
+  return starredRecs(userId).filter(r => r.kind === 'track' || isSong(r.raw || {})).map(r => subSong(r, userId));
+}
+function starredAlbums(userId) {
+  const seen = new Set(), out = [];
+  for (const r of starredRecs(userId)) {
+    const isTrack = r.kind === 'track' || isSong(r.raw || {});
+    // 收藏歌曲时把其所属专辑/歌单也放进收藏专辑行，Rex 首页「我的收藏」才有内容
+    const albumRec = isTrack ? registry[r.parentId] : r;
+    if (!albumRec || albumRec.entryId || seen.has(albumRec.id)) continue;
+    seen.add(albumRec.id);
+    const a = subAlbum(albumRec, userId);
+    if (!a.starred) a.starred = new Date(userData[userId]?.[r.id]?.favoriteAt || Date.now()).toISOString();
+    out.push(a);
+  }
+  return out;
+}
 async function subAlbums(userId, limit = 30, group = null) {
   const lib = LIBRARIES[0];
   let entries = libraryRootItems(lib, userId).filter(e => registry[e.Id]?.moduleId === 'xiaen.music' && !/podcast/i.test(registry[e.Id]?.entryId || ''));
@@ -877,8 +902,7 @@ async function subsonicApi(req, res, url, pathname) {
         const size = Math.min(Number(q.get('size') || 20), 100);
         let albums;
         if (type === 'starred') {
-          albums = Object.entries(userData[user.id] || {}).filter(([, d]) => d.favorite && registry[Object.keys(userData[user.id]).find(k => userData[user.id][k] === d)])
-            .map(([id]) => registry[id]).filter(r => r && !r.entryId && r.moduleId === 'xiaen.music').map(r => subAlbum(r, user.id));
+          albums = starredAlbums(user.id);
         } else if (type === 'byGenre' && q.get('genre')) {
           const lib = LIBRARIES[0];
           const entry = libraryRootItems(lib, user.id).find(e => e.Name === q.get('genre'));
@@ -986,9 +1010,21 @@ async function subsonicApi(req, res, url, pathname) {
           songCount: registry[e.Id]?.childCount ?? 0, duration: 0,
           created: new Date().toISOString(), changed: new Date().toISOString(), coverArt: coverArtId(registry[e.Id]),
         }));
+        const favSongs = starredSongs(user.id);
+        playlist.unshift({
+          id: FAVORITES_PLAYLIST_ID, name: '我的收藏', owner: user.name, public: false,
+          songCount: favSongs.length, duration: favSongs.reduce((a, x) => a + (x.duration || 0), 0),
+          created: new Date().toISOString(), changed: new Date().toISOString(),
+          coverArt: favSongs[0]?.coverArt || FAVORITES_PLAYLIST_ID,
+        });
         return subJson(res, { playlists: { playlist } });
       }
       case 'getPlaylist': {
+        if ((q.get('id') || '') === FAVORITES_PLAYLIST_ID) {
+          const songs = starredSongs(user.id);
+          prefetchResolve(songs.slice(0, 3).map(x => registry[x.id]));
+          return subJson(res, { playlist: { id: FAVORITES_PLAYLIST_ID, name: '我的收藏', owner: user.name, public: false, songCount: songs.length, duration: songs.reduce((a, x) => a + (x.duration || 0), 0), created: new Date().toISOString(), changed: new Date().toISOString(), coverArt: songs[0]?.coverArt || FAVORITES_PLAYLIST_ID, entry: songs } });
+        }
         const rec = registry[q.get('id') || ''];
         if (!rec) return subErr(res, 70, 'Playlist not found');
         let songs = [];
@@ -1029,14 +1065,7 @@ async function subsonicApi(req, res, url, pathname) {
         return subJson(res, method === 'search3' ? { searchResult3: result } : { searchResult2: result });
       }
       case 'getStarred2': case 'getStarred': {
-        const song = [], album = [];
-        for (const [id, d] of Object.entries(userData[user.id] || {})) {
-          if (!d.favorite || !registry[id]) continue;
-          const rec = registry[id];
-          if (rec.kind === 'track' || isSong(rec.raw || {})) song.push(subSong(rec, user.id));
-          else album.push(subAlbum(rec, user.id));
-        }
-        const r = { artist: [], album, song };
+        const r = { artist: [], album: starredAlbums(user.id), song: starredSongs(user.id) };
         return subJson(res, method === 'getStarred2' ? { starred2: r } : { starred: r });
       }
       case 'star': case 'unstar': {
@@ -1044,7 +1073,7 @@ async function subsonicApi(req, res, url, pathname) {
           for (const id of q.getAll(key)) {
             const d = ud(user.id, id);
             d.favorite = method === 'star';
-            if (d.favorite) d.favoriteAt = Date.now();
+            if (d.favorite) d.favoriteAt = Date.now(); else delete d.favoriteAt;
           }
         }
         saveUserData();
@@ -1848,19 +1877,19 @@ tbody tr{transition:.15s}tbody tr:hover{background:#f7f8fc}
 .mod{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0;backdrop-filter:blur(12px);transition:.18s;display:flex;flex-direction:column}
 .mod{box-shadow:0 4px 18px rgba(28,30,60,.05)}.mod:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(28,30,60,.10)}
 .modhead{display:flex;flex-direction:column;align-items:center;gap:9px;margin-bottom:10px}
-.badges{display:flex;flex-wrap:nowrap;gap:5px;align-items:center;justify-content:center}
-.badges .badge{margin:0;white-space:nowrap}
+.badges{display:flex;flex-wrap:nowrap;gap:4px;align-items:center;justify-content:center;max-width:100%;overflow:hidden}
+.badges .badge{margin:0;white-space:nowrap;font-size:10.5px;padding:1px 7px;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
 img.modicon{object-fit:contain;background:#fff}
 .modicon{width:46px;height:46px;border-radius:14px;flex:0 0 46px;object-fit:cover;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#fff;box-shadow:0 6px 16px rgba(28,30,60,.15)}
 .modhead .tt{min-width:0;width:100%;text-align:center}
 .modhead .tt b{font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .modhead .tt span{color:var(--mut);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.switch{position:relative;display:inline-block;width:46px;height:26px;flex:none;cursor:pointer}
+.switch{position:relative;display:inline-block;width:56px;height:30px;flex:none;cursor:pointer}
 .switch input{opacity:0;width:0;height:0;position:absolute}
 .switch i{position:absolute;inset:0;border-radius:999px;background:#d8dbe8;transition:.2s}
-.switch i::after{content:"";position:absolute;width:20px;height:20px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.switch i::after{content:"";position:absolute;width:24px;height:24px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 2px 8px rgba(0,0,0,.4)}
 .switch input:checked+i{background:var(--grad);box-shadow:0 4px 14px rgba(124,92,255,.45)}
-.switch input:checked+i::after{left:23px}
+.switch input:checked+i::after{left:29px}
 .ptoggle{display:block;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:#5b3df0;font-size:13.5px;padding:8px 0;font-family:inherit}
 .pbody{display:none}
 .pbody.open{display:block}
@@ -1902,7 +1931,7 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
   .topbar{padding:14px 18px}.topbar .sub{display:none}
   main{padding:18px 16px 50px}
   .two{grid-template-columns:1fr}
-  .mods{gap:9px}.mod{padding:11px;border-radius:14px}.modicon{width:38px;height:38px;flex-basis:38px;border-radius:11px;font-size:17px}.modhead{gap:7px;margin-bottom:8px}.modhead .tt b{font-size:13px}.modhead .tt span{font-size:10px}.badge{font-size:10.5px;padding:1px 7px;margin-right:4px}.switch{width:42px;height:24px}.switch i::after{width:18px;height:18px}.switch input:checked+i::after{left:21px}button.act{padding:9px 14px;font-size:13px}
+  .mods{gap:9px}.mod{padding:11px;border-radius:14px}.modicon{width:38px;height:38px;flex-basis:38px;border-radius:11px;font-size:17px}.modhead{gap:7px;margin-bottom:8px}.modhead .tt b{font-size:13px}.modhead .tt span{font-size:10px}.badge{font-size:10.5px;padding:1px 7px;margin-right:4px}.switch{width:52px;height:28px}.switch i::after{width:22px;height:22px}.switch input:checked+i::after{left:27px}button.act{padding:9px 14px;font-size:13px}
   .stats3{gap:10px}.stats3 .stat{padding:13px 10px;border-radius:14px}.stats3 .stat .ic{width:32px;height:32px;border-radius:10px;margin-bottom:9px}.stats3 .stat .ic svg{width:16px;height:16px}.stats3 .stat b{font-size:19px}.stats3 .stat span{font-size:11.5px}
   table{font-size:13px}td,th{padding:9px 8px}
 }
@@ -1912,6 +1941,7 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
 let S=null,tab='overview',UPD=null,UPDERR='';
 async function api(p,m,b){const t=localStorage.getItem('panelToken')||'';const r=await fetch(p,{method:m||'GET',headers:{'content-type':'application/json','x-panel-token':t},body:b?JSON.stringify(b):undefined});if(r.status===401)throw 401;return r.json()}
 const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const ctLabel=t=>({music:'音乐',audiobook:'有声书',video:'视频',podcast:'播客'}[t]||t||'视频');
 const fmtUp=s=>s<3600?Math.floor(s/60)+' 分钟':s<86400?(s/3600).toFixed(1)+' 小时':(s/86400).toFixed(1)+' 天';
 const ICONS={
 overview:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>',
@@ -1956,7 +1986,7 @@ async function render(){
       +'</tbody></table></div>';
     h+='<div class="card"><h3><span class="bar"></span>模块状态</h3><p class="hint">共 '+S.modules.length+' 个模块，启停与参数在「模块管理」里改。</p><div class="mods">'
       +S.modules.map((m,i)=>'<div class="mod"><div class="modhead">'+modIcon(m,i)+'<div class="tt"><b>'+esc(m.title)+'</b><span>'+esc(m.id)+' · v'+esc(m.version)+'</span></div></div>'
-        +'<div class="badges"><span class="badge gray">'+esc(m.contentType||'video')+'</span>'
+        +'<div class="badges"><span class="badge gray">'+esc(ctLabel(m.contentType))+'</span>'
         +(m.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div></div>').join('')
       +'</div></div>';
   }
@@ -1964,8 +1994,8 @@ async function render(){
     h+='<div class="mods">'+S.modules.map((mod,i)=>{
       let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b>'+esc(mod.title)+'</b><span>'+esc(mod.id)+' · v'+esc(mod.version)+'</span></div>'
         +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+'><i></i></label></div>';
-      c+='<div class="badges"><span class="badge">'+esc(mod.contentType||'video')+'</span>'+(mod.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div>';
-      if(mod.globalParams.length){
+      c+='<div class="badges"><span class="badge">'+esc(ctLabel(mod.contentType))+'</span>'+(mod.enabled?'<span class="badge green">启用中</span>':'<span class="badge red">已停用</span>')+'</div>';
+      {
         c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
         for(const p of mod.globalParams){
           c+='<label class="fl">'+esc(p.title)+' <span class="mono">'+esc(p.name)+'</span>'+(p.hasValue&&p.sensitive?' · 已设置，留空不改':'')+'</label>';
@@ -1973,9 +2003,10 @@ async function render(){
           else c+='<input id="gp-'+mod.id+'-'+p.name+'" type="'+(p.sensitive?'password':'text')+'" value="'+esc(p.value||'')+'" placeholder="'+(p.sensitive&&p.hasValue?'••••••（已设置）':'')+'">';
           if(p.description)c+='<small class="d">'+esc(p.description)+'</small>';
         }
-        c+='</div>';
+        if(!mod.globalParams.length)c+='<p class="hint" style="margin:6px 0">无参数</p>';
+        c+='<button class="act" style="width:100%;margin-top:14px" onclick="saveModule(\\''+mod.id+'\\')">保存</button></div>';
       }
-      c+='<div style="flex:1"></div><button class="act" onclick="saveModule(\\''+mod.id+'\\')">保存</button>'
+      c+='<div style="flex:1"></div>'
         +(mod.custom?'<button class="danger" style="margin-top:10px" onclick="delModule(\\''+mod.id+'\\')">删除导入模块</button>':'')+'</div>';
       return c;
     }).join('')+'</div>';

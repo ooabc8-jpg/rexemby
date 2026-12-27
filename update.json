@@ -1,5 +1,5 @@
 {
-  "version": "0.4.0",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.0/rexemby-v0.4.0.tgz",
-  "notes": "新增：组合建库、数据缓存统计与清理、下一首/下一集预加载、模块包从 hub 自动更新、账号删除、导入自备模块。"
+  "version": "0.4.2",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.2/rexemby-v0.4.2.tgz",
+  "notes": "Subsonic「我的收藏」播放列表与收藏时间戳；模块徽章中文短标签不溢出；开关加宽，保存按钮移入参数折叠区。"
 }
