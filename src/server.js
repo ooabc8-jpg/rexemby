@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.2';
+const APP_VERSION = '0.4.3';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1878,18 +1878,18 @@ tbody tr{transition:.15s}tbody tr:hover{background:#f7f8fc}
 .mod{box-shadow:0 4px 18px rgba(28,30,60,.05)}.mod:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(28,30,60,.10)}
 .modhead{display:flex;flex-direction:column;align-items:center;gap:9px;margin-bottom:10px}
 .badges{display:flex;flex-wrap:nowrap;gap:4px;align-items:center;justify-content:center;max-width:100%;overflow:hidden}
-.badges .badge{margin:0;white-space:nowrap;font-size:10.5px;padding:1px 7px;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+.badges .badge{margin:0;white-space:nowrap;font-size:10px;padding:1px 5px;flex:0 0 auto}
 img.modicon{object-fit:contain;background:#fff}
 .modicon{width:46px;height:46px;border-radius:14px;flex:0 0 46px;object-fit:cover;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#fff;box-shadow:0 6px 16px rgba(28,30,60,.15)}
 .modhead .tt{min-width:0;width:100%;text-align:center}
 .modhead .tt b{font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .modhead .tt span{color:var(--mut);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.switch{position:relative;display:inline-block;width:56px;height:30px;flex:none;cursor:pointer}
+.switch{position:relative;display:inline-block;width:56px;height:22px;flex:none;cursor:pointer}
 .switch input{opacity:0;width:0;height:0;position:absolute}
 .switch i{position:absolute;inset:0;border-radius:999px;background:#d8dbe8;transition:.2s}
-.switch i::after{content:"";position:absolute;width:24px;height:24px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.switch i::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 2px 8px rgba(0,0,0,.4)}
 .switch input:checked+i{background:var(--grad);box-shadow:0 4px 14px rgba(124,92,255,.45)}
-.switch input:checked+i::after{left:29px}
+.switch input:checked+i::after{left:37px}
 .ptoggle{display:block;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:#5b3df0;font-size:13.5px;padding:8px 0;font-family:inherit}
 .pbody{display:none}
 .pbody.open{display:block}
@@ -1931,7 +1931,7 @@ button.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--li
   .topbar{padding:14px 18px}.topbar .sub{display:none}
   main{padding:18px 16px 50px}
   .two{grid-template-columns:1fr}
-  .mods{gap:9px}.mod{padding:11px;border-radius:14px}.modicon{width:38px;height:38px;flex-basis:38px;border-radius:11px;font-size:17px}.modhead{gap:7px;margin-bottom:8px}.modhead .tt b{font-size:13px}.modhead .tt span{font-size:10px}.badge{font-size:10.5px;padding:1px 7px;margin-right:4px}.switch{width:52px;height:28px}.switch i::after{width:22px;height:22px}.switch input:checked+i::after{left:27px}button.act{padding:9px 14px;font-size:13px}
+  .mods{gap:9px}.mod{padding:11px;border-radius:14px}.modicon{width:38px;height:38px;flex-basis:38px;border-radius:11px;font-size:17px}.modhead{gap:7px;margin-bottom:8px}.modhead .tt b{font-size:13px}.modhead .tt span{font-size:10px}.badge{font-size:10.5px;padding:1px 7px;margin-right:4px}.switch{width:52px;height:22px}.switch i::after{width:16px;height:16px}.switch input:checked+i::after{left:33px}button.act{padding:9px 14px;font-size:13px}
   .stats3{gap:10px}.stats3 .stat{padding:13px 10px;border-radius:14px}.stats3 .stat .ic{width:32px;height:32px;border-radius:10px;margin-bottom:9px}.stats3 .stat .ic svg{width:16px;height:16px}.stats3 .stat b{font-size:19px}.stats3 .stat span{font-size:11.5px}
   table{font-size:13px}td,th{padding:9px 8px}
 }
@@ -2047,10 +2047,10 @@ async function render(){
   }
   if(tab==='users'){
     h+='<div class="two"><div class="card"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点账号标签可填入用户名改密。</p>'
-      +'<div class="users">'+S.users.map(u=>'<span style="display:inline-flex;gap:6px;align-items:center"><button type="button" class="userchip" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'+esc(u.name)+'</button><button type="button" class="danger" onclick="delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button></span>').join('')+'<button type="button" class="useradd" title="新建账号" aria-label="新建账号" onclick="newUser()">+</button></div>'
+      +'<div class="users">'+S.users.map(u=>'<span style="display:inline-flex;gap:6px;align-items:center"><button type="button" class="userchip" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'+esc(u.name)+'</button><button type="button" class="danger userdel" style="display:none" onclick="delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button></span>').join('')+'</div>'
       +'<label class="fl">用户名</label><input id="un" type="text">'
       +'<label class="fl">密码（新建或改密）</label><input id="up" type="password">'
-      +'<button class="act" onclick="saveUser()">保存账号</button></div>'
+      +'<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="act" onclick="saveUser()">保存账号</button><button type="button" class="ghost" onclick="newUser()">添加账号</button></div></div>'
       +'<div class="card"><h3><span class="bar"></span>面板密码</h3><p class="hint">登录本管理台用的密码。</p>'
       +'<label class="fl">当前面板密码</label><input id="pc" type="password">'
       +'<label class="fl">新面板密码</label><input id="pn" type="password">'
@@ -2097,8 +2097,8 @@ async function render(){
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()});if(r.token)localStorage.setItem('panelToken',r.token);render()}catch(e){alert('登录失败：密码不对')}}
 async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
 function toggleParams(btn){const body=btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2)}
-function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
-function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));el.classList.add('sel');document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
+function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
+function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.parentElement.querySelector('.userdel');if(d)d.style.display='';document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
 async function saveUser(){await api('/api/panel/user','POST',{name:document.getElementById('un').value,password:document.getElementById('up').value});alert('已保存');render()}
 async function saveModule(id){const mod=S.modules.find(m=>m.id===id);const gp={};
   for(const p of mod.globalParams){const el=document.getElementById('gp-'+id+'-'+p.name);gp[p.name]=el?el.value:(p.value||'')}
