@@ -1,5 +1,1 @@
-{
-  "version": "0.7.18",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.18/rexemby-v0.7.18.tgz",
-  "notes": "模块可改名：面板点模块名字即可改，留空恢复原名。"
-}
+{"notes":"py 源检测详情可收起：点检测标题行的箭头展开/收回，默认收起只显示状态。","url":"https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.19/rexemby-v0.7.19.tgz","version":"0.7.19"}

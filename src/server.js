@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.18';
+const APP_VERSION = '0.7.19';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule, PyModule } = require('./runtime');
@@ -4294,6 +4294,8 @@ img.modicon{object-fit:contain;background:#fff}
 .ptoggle{display:block;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:#5b3df0;font-size:13.5px;padding:8px 0;font-family:inherit}
 .pbody{display:none}
 .pbody.open{display:block}
+.pyhead{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:none;border:0;cursor:pointer;color:inherit;font-size:13px;padding:8px 0 2px;font-family:inherit}
+.pyhead .pychev{margin-left:auto;flex:none;width:22px;height:22px;border-radius:50%;background:#eef0ff;color:#5b3df0;display:inline-flex;align-items:center;justify-content:center;font-size:12px;line-height:1}
 label.fl{display:block;font-size:13px;color:var(--mut);margin:12px 0 6px}
 textarea{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:13px;font-family:ui-monospace,Menlo,monospace;outline:none}input[type=text],input[type=password],select{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;transition:.18s}
 input:focus,select:focus{border-color:var(--acc1);box-shadow:0 0 0 3px rgba(124,92,255,.25)}
@@ -4369,7 +4371,7 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
 <script>
-let S=null,tab='overview',UPD=null,UPDERR='',updAutoChecked=false;
+let S=null,tab='overview',UPD=null,UPDERR='',updAutoChecked=false;const PYOPEN={};
 function hasUpd(){return !!((UPD&&UPD.hasUpdate)||(S&&S.overview&&S.overview.update&&S.overview.update.hasUpdate))}
 const lsGet=()=>{try{return localStorage.getItem('panelToken')||''}catch(e){return ''}};
 const lsSet=v=>{try{localStorage.setItem('panelToken',v)}catch(e){}};
@@ -4536,10 +4538,11 @@ async function render(){
       if(mod.py){
         const hh=mod.health||null;
         const badge=!hh?'<span style="color:#8a8fa8">● 未检测</span>':hh.status==='ok'?'<span style="color:#0da678">● 可用</span>':hh.status==='degraded'?'<span style="color:#e8890c">● 部分失效</span>':'<span style="color:#e5486c">● 已失效</span>';
-        c+='<div style="margin-top:10px;font-size:13px;line-height:1.7"><b>py 源检测</b> '+badge
-          +(hh?'<span style="color:var(--mut)"> · '+new Date(hh.checkedAt).toLocaleString()+'</span><br><span style="color:var(--mut)">'+esc(hh.summary||'')+'</span>':'<span style="color:var(--mut)"> · 导入时自动测，也可手动测</span>')
+        const pyOpen=!!PYOPEN[mod.id];
+        c+='<div style="margin-top:6px;font-size:13px;line-height:1.7"><button type="button" class="pyhead" aria-expanded="'+pyOpen+'" title="点一下展开 / 收回检测详情" onclick="togglePy(this,\\''+mod.id+'\\')"><b>py 源检测</b>'+badge+'<span class="pychev">'+(pyOpen?'▾':'▸')+'</span></button><div class="pbody'+(pyOpen?' open':'')+'">'
+          +(hh?'<span style="color:var(--mut)">'+new Date(hh.checkedAt).toLocaleString()+'</span><br><span style="color:var(--mut)">'+esc(hh.summary||'')+'</span>':'<span style="color:var(--mut)">导入时自动测，也可手动测</span>')
           +((hh&&hh.steps&&hh.steps.length)?'<br>'+hh.steps.map(st=>'<span style="color:'+(st.ok?'#0da678':'#e5486c')+'">'+(st.ok?'✓':'✗')+'</span> '+esc(st.name)+'<span style="color:var(--mut)"> '+esc(st.detail||'')+'</span>').join('<br>'):'')
-          +'<br><button type="button" class="ghost" style="margin-top:8px" onclick="checkPy(\\''+mod.id+'\\')">检测能不能用</button></div>';
+          +'<br><button type="button" class="ghost" style="margin-top:8px" onclick="checkPy(\\''+mod.id+'\\')">检测能不能用</button></div></div>';
       }
       {
         c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
@@ -4717,6 +4720,7 @@ async function render(){
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()},10000);if(r.token)lsSet(r.token);render()}catch(e){alert(e===401?'登录失败：密码不对':'登录失败：'+(e&&e.message?e.message:e))}}
 async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
 function toggleParams(btn){const body=btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2)}
+function togglePy(btn,id){const body=btn.nextElementSibling;const open=body.classList.toggle('open');PYOPEN[id]=open;btn.setAttribute('aria-expanded',open);const ch=btn.querySelector('.pychev');if(ch)ch.textContent=open?'▾':'▸'}
 function toggleDesc(btn){const lab=btn.closest('label');const d=lab&&lab.nextElementSibling&&lab.nextElementSibling.nextElementSibling;if(d&&d.classList.contains('d'))btn.setAttribute('aria-expanded',d.classList.toggle('open'))}
 function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
 function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.parentElement.querySelector('.userdel');if(d)d.style.display='';document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
@@ -4756,8 +4760,8 @@ async function saveBundle(){try{const r=await api('/api/panel/bundle','POST',{md
 async function checkBundle(){const btn=document.getElementById('bdcheckbtn');if(btn){btn.disabled=true;btn.textContent='检查中…'}try{const r=await api('/api/panel/bundle','POST',{check:true},90000);alert(r.error?'模块包更新失败，保留旧版：'+r.error:r.skipped==='not-configured'?'还没填包地址，在「高级」里填 bundle.md5、解密服务地址和授权码':r.skipped==='checking'?'正在检查中':r.upToDate?'已是最新版本':'模块包已更新到 '+(r.version||'新版'))}catch(e){alert('检查失败：'+e.message)}render()}
 async function checkModuleUpdate(){const r=await api('/api/panel/modules/check-update','POST',{});alert(r.error?'检查失败：'+r.error:'检查完成');render()}
 async function loadImportFile(){const f=document.getElementById('impfile').files[0];if(!f)return;document.getElementById('impname').value=f.name;document.getElementById('impsrc').value=await f.text()}
-async function importModule(){const btn=event&&event.target;if(btn){btn.disabled=true;btn.textContent='导入并检测中…'}try{const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value},240000);alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+(r.health?'\\n检测结果：'+r.health.summary:''))}catch(e){alert('导入失败：'+e.message)}render()}
-async function checkPy(id){try{const r=await api('/api/panel/module/health','POST',{id},240000);alert(r.error?'检测失败：'+r.error:'检测结果：'+r.health.summary)}catch(e){alert('检测失败：'+e.message)}render()}
+async function importModule(){const btn=event&&event.target;if(btn){btn.disabled=true;btn.textContent='导入并检测中…'}try{const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value},240000);if(r.id&&r.health)PYOPEN[r.id]=true;alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+(r.health?'\\n检测结果：'+r.health.summary:''))}catch(e){alert('导入失败：'+e.message)}render()}
+async function checkPy(id){PYOPEN[id]=true;try{const r=await api('/api/panel/module/health','POST',{id},240000);alert(r.error?'检测失败：'+r.error:'检测结果：'+r.health.summary)}catch(e){alert('检测失败：'+e.message)}render()}
 async function checkAllPy(){try{const r=await api('/api/panel/module/health','POST',{all:true},600000);alert(r.error?'检测失败：'+r.error:'全部 py 源检测完成，看模块卡片状态')}catch(e){alert('检测失败：'+e.message)}render()}
 async function delModule(id){if(!confirm('删除这个导入模块？'))return;const r=await api('/api/panel/module/delete','POST',{id});alert(r.error?'删除失败：'+r.error:'已删除');render()}
 async function delUser(id,name){if(!confirm('删除账号 '+name+'？'))return;const r=await api('/api/panel/user/delete','POST',{id,name});alert(r.error?'删除失败：'+r.error:'已删除');render()}
