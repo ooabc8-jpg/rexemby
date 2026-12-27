@@ -151,8 +151,19 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 @media(max-width:820px){.plats{gap:9px}.plat{padding:14px 4px 11px;border-radius:14px}.plat img,.plat .pletter{width:48px;height:48px;border-radius:13px}.plat b{font-size:13px}.plat span{font-size:11px}}
 .qrmask{position:fixed;inset:0;background:rgba(20,22,40,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px}.qrcard{background:#fff;border-radius:20px;padding:26px;text-align:center;max-width:340px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.3)}.qrcard h3{margin:0 0 6px;font-size:18px}.qrcard p{color:var(--mut);font-size:14px;margin:8px 0;line-height:1.6}#qrimg svg{width:240px;height:240px;max-width:100%}.morecard{text-align:left}.moreitem{width:100%;margin:10px 0 0;display:flex;align-items:center;gap:12px;justify-content:flex-start;text-align:left}.moreitem svg{width:22px;height:22px;flex:0 0 22px}.moreitem b{font-size:15px;white-space:nowrap}.moreitem span{color:var(--mut);font-size:12px;margin-left:auto;text-align:right}.morepage{display:flex;flex-direction:column;gap:12px}.morepage .moreitem{margin:0;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 4px 18px rgba(28,30,60,.05);color:var(--txt);cursor:pointer;font-family:inherit}.morepage .moreitem .mic{width:44px;height:44px;flex:0 0 44px;border-radius:13px;background:linear-gradient(135deg,rgba(0,122,255,.14),rgba(59,130,246,.14));color:#007AFF;display:flex;align-items:center;justify-content:center}.morepage .moreitem .mic svg{width:22px;height:22px}.morepage .moreitem b{font-size:16px}.morepage .moreitem span{margin-left:0;text-align:left;display:block;margin-top:2px}.morepage .moreitem .mtx{flex:1;min-width:0}.morepage .moreitem .chev{color:var(--mut);font-size:20px;margin-left:auto}
 
-.mtitle{display:none}.seclabel{font-size:13px;color:var(--mut);margin:22px 0 8px 16px;font-weight:500}
+.mtitle{display:none}.seclabel{font-size:13px;color:var(--mut);margin:20px 0 7px 16px;font-weight:500}
 .svcrows{display:none}.chevbtn{display:none}.cardsub{display:none}
+.rowic{width:30px;height:30px;flex:0 0 30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:#fff}
+.rowic svg{width:17px;height:17px;display:block}
+.group{background:var(--panel);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.04);margin:0 0 14px}
+.group>.card,.group>.xcard{border-radius:0;box-shadow:none;margin:0;position:relative}
+.group>.irow{padding:12px 16px;position:relative}
+.group>.card+.card::before,.group>.card+.irow::before,.group>.irow+.card::before,.group>.irow+.irow::before{content:"";position:absolute;top:0;left:58px;right:0;border-top:.5px solid var(--line);z-index:1;pointer-events:none}
+.group>.irow+.irow{border-top:0}
+.xcard>h3 .htx{flex:1;min-width:0;display:flex;flex-direction:column}
+.xcard>h3 .hval{color:var(--mut);font-size:13px;font-weight:400;margin-left:auto;white-space:nowrap;flex:none}
+.xcard>h3::after{content:"›";margin-left:8px;color:#C7C7CC;font-size:20px;font-weight:400;flex:none;line-height:1}
+.xcard.open>h3::after{content:"⌄"}
 .pycap{display:inline-flex;flex:none;align-items:center;font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;white-space:nowrap}
 .pycap.ok{background:rgba(52,199,89,.14);color:#248A3D}.pycap.deg{background:rgba(255,149,0,.16);color:#B25E00}.pycap.bad{background:rgba(255,59,48,.12);color:#D70015}.pycap.none{background:#F2F2F7;color:var(--mut)}
 .alertrow{display:flex;align-items:center;gap:12px;background:#FFF8E6;border-radius:16px;padding:14px 16px;margin:0 0 16px;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.04)}
@@ -217,10 +228,10 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
   .switch input:checked+i::after{left:22px}
   /* expandable cards */
   .xcard{padding:0;overflow:hidden}
-  .xcard>h3{min-height:52px;margin:0;padding:12px 16px;cursor:pointer;font-size:15px;font-weight:500;align-items:center}
-  .xcard>h3::after{content:"›";margin-left:auto;color:#C7C7CC;font-size:20px;font-weight:400;flex:none}
+  .xcard>h3{min-height:54px;margin:0;padding:10px 16px;cursor:pointer;font-size:15px;font-weight:500;align-items:center;gap:12px}
+  .xcard>h3::after{content:"›";margin-left:8px;color:#C7C7CC;font-size:20px;font-weight:400;flex:none;line-height:1}
   .xcard.open>h3::after{content:"⌄"}
-  .cardsub{display:block;color:var(--mut);font-size:13px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cardsub{display:block;color:var(--mut);font-size:12.5px;font-weight:400;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .xcard:not(.open)>*:not(h3){display:none}
   .xcard.open{padding-bottom:16px}
   .xcard.open>*:not(h3){margin-left:16px;margin-right:16px}
@@ -335,11 +346,26 @@ function openModuleLogin(mid){
   mask.onclick=function(e){if(e.target===mask)closePlat()};
   document.body.appendChild(mask);
 }
+function rowIcon(bg,svg){return '<span class="rowic" style="background:'+bg+'">'+svg+'</span>'}
+const RI={
+  pkg:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg>',
+  upd:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>',
+  cache:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
+  bolt:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>',
+  dl:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>',
+  bk:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  pl:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  combo:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>',
+  user:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>',
+  imp:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><rect x="3" y="17" width="18" height="4" rx="1"/></svg>',
+  py:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9l-4 3 4 3"/><path d="M16 9l4 3-4 3"/><path d="M14 5l-4 14"/></svg>',
+  chk:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>'
+};
 function loginSectionHtml(){
   const L=S.login||{},ov=S.overview||{},lmods=L.modules||[];
   const plats=PLATS.filter(platVisible);
   const others=lmods.filter(m=>m.moduleId!=='xiaen.music'&&m.moduleId!=='xiaen.ximalaya');
-  let h='<div class="seclabel">账号与导入</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>账号登录<span class="cardsub">各平台扫码 / Cookie 登录</span></span></h3>'
+  let h='<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#007AFF',RI.user)+'<span class="htx"><span>账号登录</span><span class="cardsub">各平台扫码 / Cookie 登录</span></span></h3>'
     +'<p class="hint">点平台图标打开登录界面。网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩扫码走本地 CK 登录服务，成功后凭据自动写回；酷我 / 汽水 / YouTube 走模块登录页；Spotify / 喜马拉雅粘贴 Cookie。登录后 VIP / 歌单可用。</p>';
   if(!plats.length&&!others.length)h+='<div class="empty">暂无需要登录的模块</div>';
   else{
@@ -408,7 +434,7 @@ async function render(){
       const detailOpen=!!PYOPEN[mod.id];
       let c='<div class="mod"><div class="modhead">'+modIcon(mod,i)+'<div class="tt"><b class="rename" title="点一下改名" onclick="renameModule(\\''+mod.id+'\\')">'+esc(mod.title)+' <span class="pen">✎</span>'+cap+'</b><span>v'+esc(mod.version)+(mod.globalParams.length?' · '+mod.globalParams.length+' 项参数':'')+'</span></div>'
         +(expandable?'<button type="button" class="chevbtn" aria-expanded="'+detailOpen+'" title="展开 / 收回详情" onclick="toggleDetail(this)">'+(detailOpen?'⌄':'›')+'</button>':'')
-        +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+(expandable?'':' onchange="saveModule(\\\''+mod.id+'\\\',true)"')+'><i></i></label></div>';
+        +'<label class="switch" title="启用 / 停用"><input type="checkbox" id="en-'+mod.id+'"'+(mod.enabled?' checked':'')+' onchange="saveModule(\\\''+mod.id+'\\\',true)"><i></i></label></div>';
       if(expandable){
         c+='<button type="button" class="ptoggle" aria-expanded="'+detailOpen+'" onclick="toggleParams(this)">'+(detailOpen?'▾ ':'▸ ')+(mod.globalParams.length?'模块参数（'+mod.globalParams.length+' 项）':'详情')+'</button><div class="pbody'+(detailOpen?' open':'')+'">';
         if(mod.py){
@@ -434,79 +460,26 @@ async function render(){
       c+='</div>';
       return c;
     }).join('')+'</div>';
+    h+='<div class="seclabel">管理与高级</div><div class="group">';
     h+=loginSectionHtml();
-    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>导入自备模块 / py 源<span class="cardsub">粘贴或选 .js / .py 文件</span></span></h3><p class="hint">粘贴 Forward / Rex 模块源码，或 TVBox Python 爬虫源（.py）。py 源导入后自动做失效检测：分类、列表、章节、播放逐项测，卡片上显示可用 / 部分失效 / 已失效，之后每天自动复测。只导入自己信任的源。</p>'
+    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#5856D6',RI.imp)+'<span class="htx"><span>导入自备模块 / py 源</span><span class="cardsub">粘贴或选 .js / .py 文件</span></span></h3><p class="hint">粘贴 Forward / Rex 模块源码，或 TVBox Python 爬虫源（.py）。py 源导入后自动做失效检测：分类、列表、章节、播放逐项测，卡片上显示可用 / 部分失效 / 已失效，之后每天自动复测。只导入自己信任的源。</p>'
       +'<label class="fl">选文件（.js / .py）</label><input id="impfile" type="file" accept=".js,.py" onchange="loadImportFile()">'
       +'<label class="fl">文件名（可选，py 源填 xxx.py）</label><input id="impname" type="text" placeholder="my-module.js 或 听书源.py">'
       +'<label class="fl">模块源码</label><textarea id="impsrc" rows="8" placeholder="粘贴模块源码…"></textarea>'
       +'<div class="btnrow"><button class="act" onclick="importModule()">导入模块</button><button class="ghost" onclick="checkAllPy()">检测全部 py 源</button></div></div>';
-    h+='<div class="seclabel">管理与高级</div><div class="card"><div class="irow"><div class="itx"><b>py 源总开关</b><small>'+(pyOn?'已开启，TVBox Python 源可运行':'已关闭，不运行 python')+'</small></div><label class="switch" title="py 源总开关"><input type="checkbox" id="py-toggle"'+(pyOn?' checked':'')+' onchange="togglePySources(this)"><i></i></label></div>'
-      +'<div class="irow"><div class="itx"><b>检测全部 py 源</b><small>分类、列表、章节、播放逐项测</small></div><button type="button" class="ghost" style="margin:0" onclick="checkAllPy()">检测</button></div></div>';
+    h+='<div class="irow">'+rowIcon('#FF9500',RI.py)+'<div class="itx"><b>py 源总开关</b><small>'+(pyOn?'已开启，TVBox Python 源可运行':'已关闭，不运行 python')+'</small></div><label class="switch" title="py 源总开关"><input type="checkbox" id="py-toggle"'+(pyOn?' checked':'')+' onchange="togglePySources(this)"><i></i></label></div>'
+      +'<div class="irow">'+rowIcon('#34C759',RI.chk)+'<div class="itx"><b>检测全部 py 源</b><small>分类、列表、章节、播放逐项测</small></div><button type="button" class="ghost" style="margin:0;padding:8px 14px" onclick="checkAllPy()">检测</button></div></div>';
   }
   if(tab==='library'){
     const c=S.cache||{cats:{}},cats=c.cats||{};
     const catName={list:'列表缓存',detail:'详情缓存',search:'搜索缓存',cover:'封面缓存',resource:'取址缓存'};
     const fmtB=b=>b>1048576?(b/1048576).toFixed(1)+' MB':b>1024?(b/1024).toFixed(1)+' KB':b+' B';
-    h+='<div class="seclabel">组合建库</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>组合建库<span class="cardsub">多选入口拼一个库</span></span></h3><p class="hint">像 Rex 模块一样自由组合：多选模块入口（可跨模块），起名创建，组合库会在 Emby / Subsonic / Audiobookshelf 里作为独立库出现。</p>'
-      +'<label class="fl">库名</label><input id="comboname" type="text" placeholder="例如：我的精选">'
-      +'<label class="fl">选择入口</label><div class="entrypick">'
-      +(S.entries||[]).map((e,i)=>'<label><input type="checkbox" class="comboentry" value="'+i+'"><span>'+esc(e.moduleTitle.replace(/^xn·/,''))+' · '+esc(e.title)+'</span></label>').join('')
-      +'</div><button class="act" onclick="createCombo()">＋ 新建组合库</button>'
-      +((S.combos||[]).length?'<div style="margin-top:18px">'+S.combos.map(cb=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(cb.name)+'</b> · '+(cb.entries||[]).length+' 个入口</span><button class="danger" onclick="delCombo(\\''+cb.id+'\\')">删除</button></div>').join('')+'</div>':'')
-      +'</div>';
-    h+='<div class="seclabel">缓存与备份</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>数据缓存<span class="cardsub">'+c.count+' 条 · '+fmtB(c.bytes||0)+'</span></span></h3><p class="hint">列表 5 分钟、详情 10 分钟、搜索 5 分钟、取址 15 分钟；播放解析命中缓存时出声最快。</p>'
-      +'<div class="kv"><span>缓存条目</span><b>'+c.count+'</b></div>'
-      +'<div class="kv"><span>占用空间（估算）</span><b>'+fmtB(c.bytes||0)+'</b></div>'
-      +'<div class="kv"><span>命中 / 未命中</span><b>'+c.hits+' / '+c.misses+'</b></div>'
-      +Object.keys(catName).map(k=>'<div class="kv"><span>'+catName[k]+'</span><b>'+(cats[k]?.count||0)+' 条 · '+fmtB(cats[k]?.bytes||0)+' · 命中 '+(cats[k]?.hits||0)+'</b></div>').join('')
-      +'<button class="ghost" onclick="cacheRefresh()">刷新全部库</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-top:16px" onclick="cacheClear()">一键清理缓存</button></div>';
-    const pl=S.preload||{};
-    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>下一首 / 下一集预加载<span class="cardsub">'+(pl.enabled?'已开启':'已关闭')+' · 触发 '+(pl.triggered||0)+' 次</span></span></h3><p class="hint">当前开始播放即后台预解析下一首/下一集取址（只 1 个），连播切歌秒开。</p>'
-      +'<div style="display:flex;align-items:center;gap:14px"><label class="switch"><input type="checkbox" id="preloadsw"'+(pl.enabled?' checked':'')+' onchange="setPreload(this.checked)"><i></i></label>'
-      +'<span>已触发 '+(pl.triggered||0)+' 次 · 命中 '+(pl.hits||0)+' 次</span></div>'
-      +((pl.last||[]).length?'<div style="margin-top:14px">'+pl.last.map(r=>'<div class="kv"><span>'+esc(r.from)+' → '+esc(r.next)+'</span><b>'+(r.ok===null?'预加载中':r.ok?'已就绪':'失败')+'</b></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有预加载记录，播放一首后这里会显示。</p>')
-      +'</div>';
-
-    const dl=S.downloads||{};
-    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>下载缓存<span class="cardsub">'+(dl.count||0)+' 个文件 · 上限 '+(dl.maxMB||2048)+' MB</span></span></h3><p class="hint">播放过的歌曲/章节后台下载到服务器本地，再播直接走本地文件，出声快、不重复拉上游。HLS 不缓存，超上限按最久未播自动清理。</p>'
-      +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="dlsw"'+(dl.enabled?' checked':'')+' onchange="saveDownloads()"><i></i></label>'
-      +'<span>'+(dl.count||0)+' 个文件 · '+fmtB(dl.bytes||0)+(dl.downloading?' · 下载中 '+dl.downloading:'')+'</span></div>'
-      +'<label class="fl">缓存上限（MB）</label><input id="dlmax" type="number" min="64" step="64" value="'+esc(dl.maxMB||2048)+'">'
-      +'<button class="act" onclick="saveDownloads()">保存</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-left:10px" onclick="clearDownloads()">清空下载缓存</button>'
-      +((dl.recent||[]).length?'<div style="margin-top:14px">'+dl.recent.map(x=>'<div class="kv"><span>'+esc(x.title||x.id)+'</span><b>'+fmtB(x.size||0)+'</b></div>').join('')+'</div>':'')
-      +'</div>';
-    const bk=S.backup||{};
-    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>定时备份<span class="cardsub">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></span><label class="switch" style="margin-left:auto" onclick="event.stopPropagation()"><input type="checkbox" id="bksw"'+(bk.enabled!==false?' checked':'')+' onchange="saveBackup()"><i></i></label></h3><p class="hint">自动备份配置、账号、收藏、进度、歌单、统计与模块登录状态。备份含凭据，只存服务器本地，别外传。</p>'
-      +'<div class="switchrow"><span class="lab">自动备份</span><span class="mut">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></div>'
-      +(bk.lastError?'<p style="color:var(--bad);font-size:13px;margin:10px 0 0">上次备份失败：'+esc(bk.lastError)+'</p>':'')
-      +'<div class="grid2"><div><label class="fl">间隔（小时）</label><input id="bkhours" type="number" min="1" max="720" value="'+esc(bk.intervalHours||24)+'"></div>'
-      +'<div><label class="fl">保留份数</label><input id="bkkeep" type="number" min="1" max="30" value="'+esc(bk.keep||7)+'"></div></div>'
-      +'<div class="btnrow"><button class="act" onclick="saveBackup()">保存</button><button class="ghost" onclick="createBackupNow()">立即备份</button></div>'
-      +'<div class="subsec"><div class="st">从备份文件恢复</div><p class="hint" style="margin:4px 0 10px">恢复后服务会重启。</p>'
-      +'<input id="bkrestorefile" type="file" accept=".gz,application/gzip">'
-      +'<div class="btnrow"><button class="ghost" onclick="restoreBackupFile()">上传恢复</button></div></div>'
-      +'<div class="subsec"><div class="st">已有备份</div>'
-      +((bk.files||[]).length?bk.files.map(f=>'<div class="bkrow"><div class="meta"><b>'+esc(f.name)+'</b><small>'+new Date(f.at).toLocaleString()+' · '+fmtB(f.size||0)+'</small></div><div class="bkbtns"><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupDownload(this.dataset.name)">下载</button><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupRestore(this.dataset.name)">恢复</button><button class="danger" data-name="'+esc(f.name)+'" onclick="backupDelete(this.dataset.name)">删除</button></div></div>').join(''):'<p class="hint" style="margin:8px 0 0">还没有备份。</p>')
-      +'</div>'
-      +'</div>';
-    h+='<div class="seclabel">歌单</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>歌单导入 / 导出<span class="cardsub">'+((S.playlists||[]).length)+' 个歌单</span></span></h3><p class="hint">导出 JSON 或 M3U 都带条目信息，换一台 RexEmby 导入即可恢复歌单。导入时可以自己起歌单名字，留空就用文件里的名字；同名歌单会合并去重。</p>'
-      +(((S.playlists||[]).length)?S.playlists.map(pl=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(pl.name)+'</b> · '+esc(pl.owner)+'</span><b>'+pl.count+' 首</b></div>').join(''):'<p class="hint">还没有用户歌单，在 Rex 里建「我喜欢」或播放列表后这里会显示。</p>')
-      +'<div class="btnrow"><button class="act" data-format="json" onclick="exportPlaylists(this.dataset.format)">导出 JSON</button><button class="ghost" data-format="m3u" onclick="exportPlaylists(this.dataset.format)">导出 M3U</button></div>'
-      +'<div class="subsec"><div class="st">导入歌单</div>'
-      +'<label class="fl">歌单名字（选填）</label><input id="plname" type="text" maxlength="80" placeholder="自己起个名字，留空用文件里的名字">'
-      +'<label class="fl">歌单文件（JSON / M3U）</label><input id="plfile" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">'
-      +'<label class="fl">或粘贴导出内容</label><textarea id="pltext" rows="5" placeholder="粘贴 JSON 或 M3U…"></textarea>'
-      +'<div class="btnrow"><button class="act" onclick="importPlaylists()">导入歌单</button></div></div></div>';
     const mu=S.moduleUpdate||{};
-    h+='<div class="seclabel">模块包与更新</div><div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>模块更新（hub）<span class="cardsub">上次 '+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</span></span></h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
-      +'<div class="kv"><span>已加载模块</span><b>'+S.modules.map(m=>esc(m.title)+' '+esc(m.version)).join('、')+'</b></div>'
-      +'<div class="kv"><span>上次检查</span><b>'+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</b></div>'
-      +((mu.results||[]).length?mu.results.map(r=>'<div class="kv"><span>'+esc(r.id)+' '+esc(r.current)+(r.latest?' → '+esc(r.latest):'')+'</span><b>'+esc(r.status)+'</b></div>').join(''):'')
-      +'<button class="act" onclick="checkModuleUpdate()">检查模块更新</button></div>';
     const bd=S.bundle||{};
     const bdMods=bd.modules||[];
     const bdTime=bd.lastCheckAt?(()=>{const d=new Date(bd.lastCheckAt);return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')})():'未检查';
-    h+='<div class="card xcard"><h3 onclick="toggleCardHead(this)"><span class="bar"></span><span>模块包<span class="cardsub">'+esc(bd.version||'未接入')+(bdMods.length?' · '+bdMods.length+' 个模块':'')+'</span></span></h3><p class="hint">'
+    h+='<div class="seclabel">模块包与更新</div><div class="group">'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#007AFF',RI.pkg)+'<span class="htx"><span>模块包</span><span class="cardsub">'+esc(bd.version||'未接入')+(bdMods.length?' · '+bdMods.length+' 个模块':'')+'</span></span></h3><p class="hint">'
       +(bdMods.length?bdMods.length+' 个模块的加密包，安装即用、自动更新，更新失败保留旧版。':'作者模块的加密包，自动更新，更新失败保留旧版。在下方「高级」里填包地址和授权码接入，服务端只在内存运行，明文不落盘。')
       +'</p>'
       +'<div class="bdrow"><div class="lab">模块包版本</div><div class="val">'+esc(bd.version||'未接入')+'</div></div>'
@@ -521,12 +494,68 @@ async function render(){
       +'<label class="fl">解密服务地址</label><input id="bddec" type="text" value="'+esc(bd.decryptUrl||'')+'" placeholder="https://…（POST /decrypt）">'
       +'<label class="fl">授权码</label><input id="bdtoken" type="password" autocomplete="off" placeholder="'+(bd.tokenSet?'已设置，留空不改':'填作者给的授权码')+'">'
       +'<p class="hint" style="margin:6px 0 0">授权码保存后不回显；地址留空则用环境变量或 data/bundle-defaults.json 里的默认。</p>'
-      +'<button class="act" onclick="saveBundle()">保存配置</button></details></div>';
+      +'<button class="act" onclick="saveBundle()">保存配置</button></details></div>'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#34C759',RI.upd)+'<span class="htx"><span>模块更新（hub）</span><span class="cardsub">上次 '+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</span></span></h3><p class="hint">从你的 hub 拉取模块更新，版本有新则更新并重载，失败保留旧版。</p>'
+      +'<div class="kv"><span>已加载模块</span><b>'+S.modules.map(m=>esc(m.title)+' '+esc(m.version)).join('、')+'</b></div>'
+      +'<div class="kv"><span>上次检查</span><b>'+(mu.lastCheck?new Date(mu.lastCheck).toLocaleString():'未检查')+'</b></div>'
+      +((mu.results||[]).length?mu.results.map(r=>'<div class="kv"><span>'+esc(r.id)+' '+esc(r.current)+(r.latest?' → '+esc(r.latest):'')+'</span><b>'+esc(r.status)+'</b></div>').join(''):'')
+      +'<button class="act" onclick="checkModuleUpdate()">检查模块更新</button></div></div>';
+    const pl=S.preload||{};
+    const dl=S.downloads||{};
+    const bk=S.backup||{};
+    h+='<div class="seclabel">缓存与备份</div><div class="group">'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#AF52DE',RI.cache)+'<span class="htx"><span>数据缓存</span><span class="cardsub">'+c.count+' 条 · '+fmtB(c.bytes||0)+'</span></span></h3><p class="hint">列表 5 分钟、详情 10 分钟、搜索 5 分钟、取址 15 分钟；播放解析命中缓存时出声最快。</p>'
+      +'<div class="kv"><span>缓存条目</span><b>'+c.count+'</b></div>'
+      +'<div class="kv"><span>占用空间（估算）</span><b>'+fmtB(c.bytes||0)+'</b></div>'
+      +'<div class="kv"><span>命中 / 未命中</span><b>'+c.hits+' / '+c.misses+'</b></div>'
+      +Object.keys(catName).map(k=>'<div class="kv"><span>'+catName[k]+'</span><b>'+(cats[k]?.count||0)+' 条 · '+fmtB(cats[k]?.bytes||0)+' · 命中 '+(cats[k]?.hits||0)+'</b></div>').join('')
+      +'<button class="ghost" onclick="cacheRefresh()">刷新全部库</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-top:16px" onclick="cacheClear()">一键清理缓存</button></div>'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#FF9500',RI.bolt)+'<span class="htx"><span>下一首 / 下一集预加载</span><span class="cardsub">'+(pl.enabled?'已开启':'已关闭')+' · 触发 '+(pl.triggered||0)+' 次</span></span></h3><p class="hint">当前开始播放即后台预解析下一首/下一集取址（只 1 个），连播切歌秒开。</p>'
+      +'<div style="display:flex;align-items:center;gap:14px"><label class="switch"><input type="checkbox" id="preloadsw"'+(pl.enabled?' checked':'')+' onchange="setPreload(this.checked)"><i></i></label>'
+      +'<span>已触发 '+(pl.triggered||0)+' 次 · 命中 '+(pl.hits||0)+' 次</span></div>'
+      +((pl.last||[]).length?'<div style="margin-top:14px">'+pl.last.map(r=>'<div class="kv"><span>'+esc(r.from)+' → '+esc(r.next)+'</span><b>'+(r.ok===null?'预加载中':r.ok?'已就绪':'失败')+'</b></div>').join('')+'</div>':'<p class="hint" style="margin-top:14px">还没有预加载记录，播放一首后这里会显示。</p>')
+      +'</div>'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#32ADE6',RI.dl)+'<span class="htx"><span>下载缓存</span><span class="cardsub">'+(dl.count||0)+' 个文件 · 上限 '+(dl.maxMB||2048)+' MB</span></span></h3><p class="hint">播放过的歌曲/章节后台下载到服务器本地，再播直接走本地文件，出声快、不重复拉上游。HLS 不缓存，超上限按最久未播自动清理。</p>'
+      +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><label class="switch"><input type="checkbox" id="dlsw"'+(dl.enabled?' checked':'')+' onchange="saveDownloads()"><i></i></label>'
+      +'<span>'+(dl.count||0)+' 个文件 · '+fmtB(dl.bytes||0)+(dl.downloading?' · 下载中 '+dl.downloading:'')+'</span></div>'
+      +'<label class="fl">缓存上限（MB）</label><input id="dlmax" type="number" min="64" step="64" value="'+esc(dl.maxMB||2048)+'">'
+      +'<button class="act" onclick="saveDownloads()">保存</button><button class="danger" style="padding:11px 22px;border-radius:12px;margin-left:10px" onclick="clearDownloads()">清空下载缓存</button>'
+      +((dl.recent||[]).length?'<div style="margin-top:14px">'+dl.recent.map(x=>'<div class="kv"><span>'+esc(x.title||x.id)+'</span><b>'+fmtB(x.size||0)+'</b></div>').join('')+'</div>':'')
+      +'</div>'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#5856D6',RI.bk)+'<span class="htx"><span>定时备份</span><span class="cardsub">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></span><label class="switch" onclick="event.stopPropagation()"><input type="checkbox" id="bksw"'+(bk.enabled!==false?' checked':'')+' onchange="saveBackup()"><i></i></label></h3><p class="hint">自动备份配置、账号、收藏、进度、歌单、统计与模块登录状态。备份含凭据，只存服务器本地，别外传。</p>'
+      +'<div class="switchrow"><span class="lab">自动备份</span><span class="mut">上次 '+(bk.lastAt?new Date(bk.lastAt).toLocaleString():'未备份')+'</span></div>'
+      +(bk.lastError?'<p style="color:var(--bad);font-size:13px;margin:10px 0 0">上次备份失败：'+esc(bk.lastError)+'</p>':'')
+      +'<div class="grid2"><div><label class="fl">间隔（小时）</label><input id="bkhours" type="number" min="1" max="720" value="'+esc(bk.intervalHours||24)+'"></div>'
+      +'<div><label class="fl">保留份数</label><input id="bkkeep" type="number" min="1" max="30" value="'+esc(bk.keep||7)+'"></div></div>'
+      +'<div class="btnrow"><button class="act" onclick="saveBackup()">保存</button><button class="ghost" onclick="createBackupNow()">立即备份</button></div>'
+      +'<div class="subsec"><div class="st">从备份文件恢复</div><p class="hint" style="margin:4px 0 10px">恢复后服务会重启。</p>'
+      +'<input id="bkrestorefile" type="file" accept=".gz,application/gzip">'
+      +'<div class="btnrow"><button class="ghost" onclick="restoreBackupFile()">上传恢复</button></div></div>'
+      +'<div class="subsec"><div class="st">已有备份</div>'
+      +((bk.files||[]).length?bk.files.map(f=>'<div class="bkrow"><div class="meta"><b>'+esc(f.name)+'</b><small>'+new Date(f.at).toLocaleString()+' · '+fmtB(f.size||0)+'</small></div><div class="bkbtns"><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupDownload(this.dataset.name)">下载</button><button class="ghost" data-name="'+esc(f.name)+'" onclick="backupRestore(this.dataset.name)">恢复</button><button class="danger" data-name="'+esc(f.name)+'" onclick="backupDelete(this.dataset.name)">删除</button></div></div>').join(''):'<p class="hint" style="margin:8px 0 0">还没有备份。</p>')
+      +'</div></div></div>';
+    h+='<div class="seclabel">歌单</div><div class="group">'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#FF2D55',RI.pl)+'<span class="htx"><span>歌单导入 / 导出</span><span class="cardsub">'+((S.playlists||[]).length)+' 个歌单</span></span></h3><p class="hint">导出 JSON 或 M3U 都带条目信息，换一台 RexEmby 导入即可恢复歌单。导入时可以自己起歌单名字，留空就用文件里的名字；同名歌单会合并去重。</p>'
+      +(((S.playlists||[]).length)?S.playlists.map(pl=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(pl.name)+'</b> · '+esc(pl.owner)+'</span><b>'+pl.count+' 首</b></div>').join(''):'<p class="hint">还没有用户歌单，在 Rex 里建「我喜欢」或播放列表后这里会显示。</p>')
+      +'<div class="btnrow"><button class="act" data-format="json" onclick="exportPlaylists(this.dataset.format)">导出 JSON</button><button class="ghost" data-format="m3u" onclick="exportPlaylists(this.dataset.format)">导出 M3U</button></div>'
+      +'<div class="subsec"><div class="st">导入歌单</div>'
+      +'<label class="fl">歌单名字（选填）</label><input id="plname" type="text" maxlength="80" placeholder="自己起个名字，留空用文件里的名字">'
+      +'<label class="fl">歌单文件（JSON / M3U）</label><input id="plfile" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">'
+      +'<label class="fl">或粘贴导出内容</label><textarea id="pltext" rows="5" placeholder="粘贴 JSON 或 M3U…"></textarea>'
+      +'<div class="btnrow"><button class="act" onclick="importPlaylists()">导入歌单</button></div></div></div></div>';
+    h+='<div class="seclabel">组合建库</div><div class="group">'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#007AFF',RI.combo)+'<span class="htx"><span>组合建库</span><span class="cardsub">多选入口拼一个库</span></span></h3><p class="hint">像 Rex 模块一样自由组合：多选模块入口（可跨模块），起名创建，组合库会在 Emby / Subsonic / Audiobookshelf 里作为独立库出现。</p>'
+      +'<label class="fl">库名</label><input id="comboname" type="text" placeholder="例如：我的精选">'
+      +'<label class="fl">选择入口</label><div class="entrypick">'
+      +(S.entries||[]).map((e,i)=>'<label><input type="checkbox" class="comboentry" value="'+i+'"><span>'+esc(e.moduleTitle.replace(/^xn·/,''))+' · '+esc(e.title)+'</span></label>').join('')
+      +'</div><button class="act" onclick="createCombo()">＋ 新建组合库</button>'
+      +((S.combos||[]).length?'<div style="margin-top:18px">'+S.combos.map(cb=>'<div class="kv"><span><b style="color:var(--txt)">'+esc(cb.name)+'</b> · '+(cb.entries||[]).length+' 个入口</span><button class="danger" onclick="delCombo(\\''+cb.id+'\\')">删除</button></div>').join('')+'</div>':'')
+      +'</div></div>';
   }
   if(tab==='users'){
     const defAdmin=!!(o.security&&o.security.defaultAdmin);
     h+='<div class="two"><div class="card usercard"><h3><span class="bar"></span>播放账号</h3><p class="hint">Emby / Subsonic / Audiobookshelf 共用同一套账号。点一行展开改密。</p>'
-      +'<div class="userrows">'+S.users.map(u=>'<div class="userrow" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span><div class="utx"><b>'+esc(u.name)+'</b><small>Emby · Subsonic · Audiobookshelf</small></div>'+((defAdmin||u.name==='admin')?'<span class="defcap">默认密码</span>':'')+'<button type="button" class="danger userdel" style="display:none" onclick="event.stopPropagation();delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button><span class="chev">›</span></div>').join('')+'</div>'
+      +'<div class="userrows">'+S.users.map(u=>'<div class="userrow" data-name="'+esc(u.name)+'" onclick="pickUser(this)"><span class="av">'+esc(u.name.slice(0,1).toUpperCase())+'</span><div class="utx"><b>'+esc(u.name)+'</b><small>Emby · Subsonic · Audiobookshelf</small></div>'+((defAdmin&&u.name==='admin')?'<span class="defcap">默认密码</span>':'')+'<button type="button" class="danger userdel" style="display:none" onclick="event.stopPropagation();delUser(\\''+esc(u.id)+'\\',\\''+esc(u.name)+'\\')">删除</button><span class="chev">›</span></div>').join('')+'</div>'
       +'<button type="button" class="addrow" onclick="newUser()">＋ 新建播放账号</button>'
       +'<div class="userform"><label class="fl">用户名</label><input id="un" type="text">'
       +'<label class="fl">密码（新建或改密）</label><input id="up" type="password">'
