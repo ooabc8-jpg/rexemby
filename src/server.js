@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.7';
+const APP_VERSION = '0.7.8';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -57,11 +57,9 @@ saveConfig();
 const TOKEN_SECRET = config.tokenSecret || (config.tokenSecret = crypto.randomBytes(32).toString('hex'), saveConfig(), config.tokenSecret);
 
 // ---------- 模块 ----------
+// 夏恩自有模块（xiaen.*）不内置明文，改走加密包内存加载（见下方 bundle）；
+// 这里只剩第三方明文模块。飞牛上 modules/xiaen.*.js 明文文件可删除。
 const MODULE_FILES = {
-  'xiaen.music': 'xiaen.music.js',
-  'xiaen.fanqiechangting': 'xiaen.fanqiechangting.js',
-  'xiaen.ximalaya': 'xiaen.ximalaya.js',
-  'xiaen.podcast': 'xiaen.podcast.js',
   'com.rex.tingyoufm': 'com.rex.tingyoufm.js',
   'forward.yuetingba': 'forward.yuetingba.js',
   'forward.missevan.audio': 'forward.missevan.audio.js',
@@ -86,9 +84,6 @@ for (const [id, file] of Object.entries(config.customModules)) {
 saveConfig();
 // hub raw 链接（模块自动更新来源，只拉明文，加密/失败保留旧版）
 const HUB_MODULES = {
-  'xiaen.music': 'c84485e3-6359-4e8c-8c78-d142eea11f25',
-  'xiaen.fanqiechangting': 'ed35bb07-5a20-457f-ab4e-5e8864ab596a',
-  'xiaen.podcast': '4ba26f43-9c64-4784-be74-e10a5858817d',
   'com.rex.tingyoufm': '7637b8fd-e591-4064-a663-590955cd00b2',
   'forward.yuetingba': '48bcbc62-723d-4ef7-afb8-fac5f01da642',
   'forward.missevan.audio': '62706890-a039-433f-beb6-3cf4232882a5',
@@ -104,33 +99,50 @@ const HUB_MODULES = {
 // 这类模块要接入，需作者提供解密服务包或明文版，填到面板「加密包」即可。
 const bundleModuleIds = new Set();
 let bundleChecking = false;
+// 内置默认包地址：不写死在公开代码里（解密服务带秘密前缀），由部署环境提供：
+// 环境变量 BUNDLE_MD5_URL / BUNDLE_ENC_URL / BUNDLE_DECRYPT_URL，
+// 或 DATA/bundle-defaults.json（0600，只在部署机上，如飞牛 data/ 里）。
+// 面板输入框显示生效地址；配置留空 = 用内置默认，填了 = 覆盖默认。
+function bundleDefaults() {
+  let file = {};
+  try { file = JSON.parse(fs.readFileSync(path.join(DATA, 'bundle-defaults.json'), 'utf8')); } catch { /* no defaults file */ }
+  const pick = (env, key) => String(process.env[env] || file[key] || '').trim();
+  return { md5Url: pick('BUNDLE_MD5_URL', 'md5Url'), encUrl: pick('BUNDLE_ENC_URL', 'encUrl'), decryptUrl: pick('BUNDLE_DECRYPT_URL', 'decryptUrl') };
+}
 function bundleCfg() { config.bundle ||= { md5Url: '', encUrl: '', decryptUrl: '', state: {} }; config.bundle.state ||= {}; return config.bundle; }
+// 生效地址：用户填的优先，留空用内置默认
+function bundleUrls() {
+  const b = bundleCfg(), d = bundleDefaults();
+  return { md5Url: b.md5Url || d.md5Url, encUrl: b.encUrl || d.encUrl, decryptUrl: b.decryptUrl || d.decryptUrl, defaults: d };
+}
 function bundleStatus() {
-  const b = bundleCfg();
-  return { md5Url: b.md5Url || '', encUrl: b.encUrl || '', decryptUrl: b.decryptUrl || '',
+  const b = bundleCfg(), u = bundleUrls();
+  const loaded = [...bundleModuleIds].filter(id => modules[id]).map(id => ({ id, title: modules[id].metadata.title, version: modules[id].metadata.version }));
+  return { md5Url: u.md5Url, encUrl: u.encUrl, decryptUrl: u.decryptUrl,
+    defaults: u.defaults, usingDefault: !(b.md5Url || b.encUrl || b.decryptUrl),
     version: b.state.version || null, md5: b.state.md5 || null, updatedAt: b.state.updatedAt || null,
     lastCheckAt: b.state.lastCheckAt || null, lastError: b.state.lastError || null, checking: bundleChecking,
-    configured: !!(b.md5Url && b.decryptUrl),
-    modules: [...bundleModuleIds].filter(id => modules[id]).map(id => ({ id, title: modules[id].metadata.title, version: modules[id].metadata.version })) };
+    configured: !!(u.md5Url && u.decryptUrl),
+    modules: loaded.length ? loaded : (b.state.modules || []) };
 }
 async function checkBundleUpdate() {
-  const b = bundleCfg();
-  if (!b.md5Url || !b.decryptUrl) return { skipped: 'not-configured' };
+  const b = bundleCfg(), u = bundleUrls();
+  if (!u.md5Url || !u.decryptUrl) return { skipped: 'not-configured' };
   if (bundleChecking) return { skipped: 'checking' };
   bundleChecking = true; b.state.lastCheckAt = Date.now();
   try {
-    const mr = await fetch(b.md5Url, { signal: AbortSignal.timeout(30000) });
+    const mr = await fetch(u.md5Url, { signal: AbortSignal.timeout(30000) });
     if (!mr.ok) throw new Error('拉包 md5 失败 HTTP ' + mr.status);
     const remoteMd5 = (await mr.text()).trim().split(/\s+/)[0].toLowerCase();
     if (!/^[a-f0-9]{32}$/.test(remoteMd5)) throw new Error('远端 md5 格式异常');
-    if (remoteMd5 === b.state.md5 && bundleModuleIds.size) { saveConfig(); return { upToDate: true, md5: remoteMd5 }; }
-    if (b.encUrl) {
-      const er = await fetch(b.encUrl, { signal: AbortSignal.timeout(60000) });
+    if (remoteMd5 === b.state.md5 && bundleModuleIds.size) // 重启后内存无模块，必须重新拉包加载 { saveConfig(); return { upToDate: true, md5: remoteMd5 }; }
+    if (u.encUrl) {
+      const er = await fetch(u.encUrl, { signal: AbortSignal.timeout(60000) });
       if (!er.ok) throw new Error('下载加密包失败 HTTP ' + er.status);
       const enc = Buffer.from(await er.arrayBuffer());
       if (crypto.createHash('md5').update(enc).digest('hex') !== remoteMd5) throw new Error('加密包 md5 校验不一致');
     }
-    const dr = await fetch(b.decryptUrl.replace(/\/+$/, '') + '/decrypt', {
+    const dr = await fetch(u.decryptUrl.replace(/\/+$/, '') + '/decrypt', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ md5: remoteMd5 }), signal: AbortSignal.timeout(60000),
     });
@@ -139,6 +151,7 @@ async function checkBundleUpdate() {
     if (!bundle || !Array.isArray(bundle.modules) || !bundle.modules.length) throw new Error('解密结果格式异常（无 modules）');
     // 先全部在内存沙箱加载验证（源码不落盘），全过才切换，失败保留旧版
     const loaded = new Map();
+    const bundleInfo = [];
     for (const m of bundle.modules) {
       const file = String(m.file || 'bundle-module.js').replace(/[^A-Za-z0-9._-]/g, '_');
       const source = String(m.source || '');
@@ -147,19 +160,18 @@ async function checkBundleUpdate() {
       // 先探 metadata.id 拿配置，再正式加载（同一 storageKey）
       const mod = new RexModule('bundle:' + file, { dataDir: DATA, globalParams: {}, source, storageKey: probeKey });
       const id = mod.metadata.id;
-      if (MODULE_FILES[id] || config.customModules?.[id]) throw new Error('包内模块 id 与已有模块冲突: ' + id);
+      bundleInfo.push({ id, title: mod.metadata.title, version: mod.metadata.version });
+      if (MODULE_FILES[id] || config.customModules?.[id]) continue; // 已有明文/导入模块优先，包内同 id 跳过
       config.modules[id] ||= { enabled: true, globalParams: {} };
       mod.setGlobalParams(config.modules[id].globalParams);
       loaded.set(id, mod);
     }
     for (const id of [...bundleModuleIds]) if (!loaded.has(id)) { delete modules[id]; bundleModuleIds.delete(id); }
-    const audioLib = LIBRARIES.find(l => l.id === 'lib-audiobook');
     for (const [id, mod] of loaded) {
       modules[id] = mod; bundleModuleIds.add(id);
-      if (mod.metadata.contentType === 'audiobook' && audioLib && !audioLib.moduleIds.includes(id)) audioLib.moduleIds.push(id);
       console.log('[bundle] module loaded', id, mod.metadata.version);
     }
-    b.state = { md5: remoteMd5, version: bundle.version || null, updatedAt: Date.now(), lastCheckAt: b.state.lastCheckAt, lastError: null };
+    b.state = { md5: remoteMd5, version: bundle.version || null, modules: bundleInfo, updatedAt: Date.now(), lastCheckAt: b.state.lastCheckAt, lastError: null };
     cache.clear(); saveConfig();
     console.log('[bundle] 已更新到', b.state.version, [...loaded.keys()].join(','));
     return { updated: true, version: b.state.version, modules: [...loaded.keys()] };
@@ -175,13 +187,18 @@ function musicEntries() {
   const mod = modules['xiaen.music'];
   return (mod?.metadata.modules || []).filter(e => e.type !== 'stream' && e.type !== 'subtitle');
 }
-const LIBRARIES = [
-  { id: 'lib-music', name: '音乐', collectionType: 'music', moduleIds: ['xiaen.music'] },
-  // 每个音乐分区独立成库，客户端首页一排一个分区
-  ...musicEntries().map(e => ({ id: 'lib-entry-' + e.id, name: e.title, collectionType: 'music', moduleIds: ['xiaen.music'], entryId: e.id })),
-  { id: 'lib-audiobook', name: '有声书', collectionType: 'audiobooks', moduleIds: ['xiaen.fanqiechangting', 'xiaen.ximalaya', 'com.rex.tingyoufm', 'forward.yuetingba', 'com.rex.i275', 'forward.missevan.audio'] },
-  { id: 'lib-podcast', name: '播客', collectionType: 'music', moduleIds: ['xiaen.podcast'] },
-];
+// 基础库动态生成：xiaen.music 由加密包异步加载，分区库要等它进来后才有
+function baseLibraries() {
+  const bundleAudio = [...bundleModuleIds].filter(id => modules[id]?.metadata.contentType === 'audiobook');
+  const audioIds = [...new Set(['xiaen.fanqiechangting', 'xiaen.ximalaya', 'com.rex.tingyoufm', 'forward.yuetingba', 'com.rex.i275', 'forward.missevan.audio', ...bundleAudio])];
+  return [
+    { id: 'lib-music', name: '音乐', collectionType: 'music', moduleIds: ['xiaen.music'] },
+    // 每个音乐分区独立成库，客户端首页一排一个分区
+    ...musicEntries().map(e => ({ id: 'lib-entry-' + e.id, name: e.title, collectionType: 'music', moduleIds: ['xiaen.music'], entryId: e.id })),
+    { id: 'lib-audiobook', name: '有声书', collectionType: 'audiobooks', moduleIds: audioIds },
+    { id: 'lib-podcast', name: '播客', collectionType: 'music', moduleIds: ['xiaen.podcast'] },
+  ];
+}
 function contentCollectionType(ct) { return ct === 'audiobook' ? 'audiobooks' : 'music'; }
 function comboCollectionType(entries) {
   const types = [...new Set(entries.map(e => modules[e.moduleId]?.metadata?.contentType || ''))];
@@ -201,7 +218,9 @@ function allLibraries() {
     id: 'lib-bundle-' + id, name: modules[id].metadata.title || id,
     collectionType: contentCollectionType(modules[id].metadata.contentType), moduleIds: [id], bundle: true,
   }));
-  return [...LIBRARIES, ...combos, ...customs, ...bundleLibs];
+  const base = baseLibraries();
+  const baseModuleIds = new Set(base.flatMap(l => l.moduleIds));
+  return [...base, ...combos, ...customs, ...bundleLibs.filter(l => !baseModuleIds.has(l.moduleIds[0]))];
 }
 
 // ---------- 条目注册表（ID 稳定，落盘） ----------
@@ -1499,7 +1518,7 @@ function starredAlbums(userId) {
   return out;
 }
 async function subAlbums(userId, limit = 30, group = null) {
-  const lib = LIBRARIES[0];
+  const lib = baseLibraries()[0];
   let entries = libraryRootItems(lib, userId).filter(e => registry[e.Id]?.moduleId === 'xiaen.music' && !/podcast/i.test(registry[e.Id]?.entryId || ''));
   if (group) entries = entries.filter(e => entryGroup(registry[e.Id]?.entryId || '') === group);
   entries = entries.slice(0, 24);
@@ -1543,7 +1562,7 @@ async function prewarmEntryCovers(force = false) {
   if (!force && Date.now() - coverWarmLastAt < 10 * 60 * 1000) return;
   coverWarmRunning = true; coverWarmLastAt = Date.now();
   try {
-    const lib = LIBRARIES[0];
+    const lib = baseLibraries()[0];
     const entries = libraryRootItems(lib, '').filter(e => classifyEntry(registry[e.Id]?.entryId || '') !== 'hidden');
     const queue = entries.filter(e => { const r = registry[e.Id]; return !r.raw?.coverUrl || r.raw.coverUrl === moduleIcon(r.moduleId); })
       .sort((a, b) => (/^(featuredPlaylists|playlists|blRow|spChartRow|spThisIsRow|amPickRow)$/.test(registry[a.Id]?.entryId || '') ? 0 : 1) - (/^(featuredPlaylists|playlists|blRow|spChartRow|spThisIsRow|amPickRow)$/.test(registry[b.Id]?.entryId || '') ? 0 : 1));
@@ -1614,7 +1633,7 @@ async function subsonicApi(req, res, url, pathname) {
       case 'getNowPlaying': return subJson(res, { nowPlaying: { entry: [] } });
       case 'getInternetRadioStations': return subJson(res, { internetRadioStations: { internetRadioStation: [] } });
       case 'getGenres': {
-        const lib = LIBRARIES[0];
+        const lib = baseLibraries()[0];
         const genre = libraryRootItems(lib, user.id)
           .filter(e => classifyEntry(registry[e.Id]?.entryId || '') === 'genre')
           .map(e => ({ value: e.Name, songCount: registry[e.Id]?.childCount ?? 0, albumCount: registry[e.Id]?.childCount ?? 0 }));
@@ -1627,7 +1646,7 @@ async function subsonicApi(req, res, url, pathname) {
         if (type === 'starred') {
           albums = starredAlbums(user.id);
         } else if (type === 'byGenre' && q.get('genre')) {
-          const lib = LIBRARIES[0];
+          const lib = baseLibraries()[0];
           const entry = libraryRootItems(lib, user.id).find(e => e.Name === q.get('genre'));
           albums = [];
           if (entry) {
@@ -1653,7 +1672,7 @@ async function subsonicApi(req, res, url, pathname) {
               } catch { /* ignore */ }
             }
           } else if (folder?.entryId) {
-            const lib = LIBRARIES[0];
+            const lib = baseLibraries()[0];
             const entry = libraryRootItems(lib, user.id).find(e => registry[e.Id]?.entryId === folder.entryId);
             albums = [];
             if (entry) {
@@ -1683,7 +1702,7 @@ async function subsonicApi(req, res, url, pathname) {
       }
       case 'getArtists': case 'getIndexes': {
         // 歌手顺序按模块：musicArtists(歌手) 在前、artistRow(艺人) 在后，去重保序
-        const lib = LIBRARIES[0];
+        const lib = baseLibraries()[0];
         const map = new Map();
         for (const entryId of ['musicArtists', 'artistRow']) {
           const entry = libraryRootItems(lib, user.id).find(e => registry[e.Id]?.entryId === entryId);
@@ -1733,7 +1752,7 @@ async function subsonicApi(req, res, url, pathname) {
         const genre = q.get('genre') || '';
         const count = Math.min(Number(q.get('count') || 50), 100);
         let songs = [];
-        const lib = LIBRARIES[0];
+        const lib = baseLibraries()[0];
         const entry = libraryRootItems(lib, user.id).find(e => e.Name === genre);
         if (!entry) {
           const card = findCardByTitle(genre);
@@ -1782,7 +1801,7 @@ async function subsonicApi(req, res, url, pathname) {
         return subJson(res, { song: subSong(rec, user.id) });
       }
       case 'getPlaylists': {
-        const lib = LIBRARIES[0];
+        const lib = baseLibraries()[0];
         prewarmEntryCovers();
         const playlist = libraryRootItems(lib, user.id)
           .filter(e => classifyEntry(registry[e.Id]?.entryId || '') === 'playlist')
@@ -1833,7 +1852,7 @@ async function subsonicApi(req, res, url, pathname) {
       }
       case 'search3': case 'search2': {
         const query = q.get('query') || '';
-        const lib = LIBRARIES[0];
+        const lib = baseLibraries()[0];
         const items = await searchItems(lib, query, user.id, '', '');
         const song = [], album = [], artistMap = new Map();
         for (const it of items) {
@@ -3357,11 +3376,12 @@ async function panelApi(req, res, url, pathname) {
   if (pathname === '/api/panel/bundle' && req.method === 'POST') {
     const body = await readBody(req);
     const b = bundleCfg();
+    const defaults = bundleDefaults();
     for (const k of ['md5Url', 'encUrl', 'decryptUrl']) {
       if (body[k] !== undefined) {
         const v = String(body[k] || '').trim();
         if (v && !/^https?:\/\//.test(v)) return sendJson(res, 400, { error: k + ' 填 http(s):// 开头的地址' });
-        b[k] = v;
+        b[k] = v === defaults[k] ? '' : v; // 与内置默认相同/留空 = 用内置默认
       }
     }
     saveConfig();
@@ -3908,8 +3928,8 @@ render();
 
 server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.();
   // ABS 书单后台预热：冷启动首进 personalized 不等各平台入口现拉（超时整排报错）
-  setTimeout(async () => { for (const l of absLibs()) { try { await absCollect(l); } catch { /* ignore */ } } }, 5000).unref?.();
-  // 授权加密包：启动拉一次 + 每 6 小时检查（未配置时静默跳过）
-  setTimeout(() => checkBundleUpdate().catch(() => {}), 3000).unref?.();
+  // 授权加密包：启动先拉（xiaen 模块靠它加载），拉完再预热 ABS 书单；每 6 小时检查
+  setTimeout(async () => { await checkBundleUpdate().catch(() => {});
+    for (const l of absLibs()) { try { await absCollect(l); } catch { /* ignore */ } } }, 1000).unref?.();
   setInterval(() => checkBundleUpdate().catch(() => {}), 6 * 3600 * 1000).unref?.();
 });
