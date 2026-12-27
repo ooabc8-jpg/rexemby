@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.4';
+const APP_VERSION = '0.6.5';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -139,10 +139,15 @@ function registerItem(moduleId, libraryId, raw, parentId) {
   // 不能覆盖专辑详情给的真实 parent，否则预加载找不到同专辑的下一首
   const prevParentReal = prev?.parentId && !prev.parentId.startsWith('lib-') && !prev.parentId.startsWith('rx-entry-') && !prev.parentId.startsWith('combo-');
   const newParentWeak = newParent.startsWith('lib-') || newParent.startsWith('rx-entry-') || newParent.startsWith('combo-');
+  const mergedRaw = { ...(prev?.raw || {}), ...raw };
+  // 无封面卡片（Spotify 嵌入页当时失败/旧缓存）不能把已注册的真实封面冲成空
+  for (const k of ['coverUrl', 'posterPath', 'detailPoster', 'backdropPath', 'image', 'avatar']) {
+    if (!mergedRaw[k] && prev?.raw?.[k]) mergedRaw[k] = prev.raw[k];
+  }
   registry[id] = {
     ...(prev || {}), id, moduleId, libraryId, link,
     parentId: (prevParentReal && newParentWeak) ? prev.parentId : newParent,
-    raw: { ...(prev?.raw || {}), ...raw },
+    raw: mergedRaw,
     at: prev?.at || Date.now(),
   };
   saveRegistry();
@@ -380,6 +385,69 @@ const SP_ALBUM_FALLBACK = [
   { title: 'Midnights', link: 'spc:al:151w1FgRZfnKZA9FEcg9Z3', mediaType: 'album', description: 'Taylor Swift', coverUrl: 'https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b273bb54dde68cd23e2a268ae0f5' },
   { title: 'HIT ME HARD AND SOFT', link: 'spc:al:7aJuG4TFXa2hmE4z1yxc3n', mediaType: 'album', description: 'Billie Eilish', coverUrl: 'https://image-cdn-fa.spotifycdn.com/image/ab67616d0000b27371d62ea7ea8a5be92d3c1f62' },
 ];
+// Spotify 歌手/This Is 卡片封面补齐：嵌入页当时失败或模块旧缓存时卡片 coverUrl 为空，
+    // 客户端就只剩模块图标占位。服务端按 spc: 链接现拉嵌入页解析封面
+    // （coverArt/images/visualIdentity），固定名单另有兜底封面，拉不到也不占位。
+const SP_COVER_FALLBACK = {
+  'spc:ar:2elBjNSdBE2Y3f0j1mjrql': 'https://image-cdn-ak.spotifycdn.com/image/ab6761610000e5eb87fbbe9ed03fbb500595e720',
+  'spc:ar:06HL4z0CvFAxyc27GXpf02': 'https://image-cdn-fa.spotifycdn.com/image/ab6761610000e5eb12184bdd29403de54cb9d9c7',
+  'spc:ar:6eUKZXaKkcviH0Ku9w2n3V': 'https://image-cdn-fa.spotifycdn.com/image/ab6761610000e5ebd55c95ad400aed87da52daec',
+  'spc:ar:0du5cEVh5yTK9QJze8zA0C': 'https://image-cdn-fa.spotifycdn.com/image/ab6761610000e5ebc7688aad1bf03986934d7e26',
+  'spc:ar:4dpARuHxo51G3z768sgnrY': 'https://image-cdn-ak.spotifycdn.com/image/ab6761610000e5eb68f6e5892075d7f22615bd17',
+  'spc:ar:6qqNVTkY8uBg9cP3Jd7DAH': 'https://image-cdn-fa.spotifycdn.com/image/ab6761610000e5eb4a21b4760d2ecb7b0dcdc8da',
+  'spc:pl:37i9dQZF1DX5KpP2LN299J': 'https://i.scdn.co/image/ab67706f00000002fb24bccb89a4fbbd3fdf201b',
+  'spc:pl:37i9dQZF1DWWxPM4nWdhyI': 'https://i.scdn.co/image/ab67706f00000002e6b2b9f345ec4f969552b15b',
+  'spc:pl:37i9dQZF1DX6cg4h2PoN9y': 'https://i.scdn.co/image/ab67706f000000021e90d0ba15e76049f0d745ae',
+};
+const spCoverCache = new Map(); // link -> {cover, exp}
+function spEntityCover(ent) {
+  try {
+    if (ent?.coverArt?.sources?.length) {
+      const ss = ent.coverArt.sources.slice().sort((a, b) => (b.width || 0) - (a.width || 0));
+      if (ss[0]?.url) return ss[0].url;
+    }
+    if (Array.isArray(ent?.images) && ent.images[0]?.url) return ent.images[0].url;
+    const im = ent?.visualIdentity?.image;
+    if (Array.isArray(im) && im.length) {
+      const sorted = im.slice().sort((a, b) => (b.maxWidth || b.width || 0) - (a.maxWidth || a.width || 0));
+      if (sorted[0]?.url) return sorted[0].url;
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+async function spCoverForLink(link) {
+  const m = /^spc:(pl|ar|al):([A-Za-z0-9]+)$/.exec(String(link || ''));
+  if (!m) return '';
+  const hit = spCoverCache.get(link);
+  if (hit && hit.exp > Date.now()) return hit.cover;
+  const kind = m[1] === 'pl' ? 'playlist' : m[1] === 'ar' ? 'artist' : 'album';
+  let cover = '';
+  for (const host of ['embed.spotify.com', 'open.spotify.com']) {
+    try {
+      const r = await fetch(`https://${host}/embed/${kind}/${m[2]}`, {
+        headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15' },
+        signal: AbortSignal.timeout(6000), redirect: 'follow',
+      });
+      if (!r.ok) continue;
+      const html = await r.text();
+      const mm = html.match(/__NEXT_DATA__[^>]*>([\s\S]*?)<\/script>/);
+      if (!mm) continue;
+      const ent = JSON.parse(mm[1])?.props?.pageProps?.state?.data?.entity;
+      cover = spEntityCover(ent);
+      if (cover) break;
+    } catch (e) { console.log('[sp-cover]', host, link, e.cause?.code || e.message); }
+  }
+  if (!cover) cover = SP_COVER_FALLBACK[link] || '';
+  spCoverCache.set(link, { cover, exp: Date.now() + (cover ? 24 * 3600 * 1000 : 5 * 60 * 1000) });
+  return cover;
+}
+async function enrichSpCovers(list) {
+  const jobs = (Array.isArray(list) ? list : []).filter(raw => raw && /^spc:(pl|ar|al):/.test(String(raw.link || '')) && !posterOf(raw));
+  await Promise.all(jobs.map(async raw => {
+    const cover = await spCoverForLink(raw.link);
+    if (cover) { raw.coverUrl = cover; raw.posterPath = cover; raw.detailPoster = cover; raw.backdropPath = cover; raw.avatar = cover; }
+  }));
+}
 async function entryItems(rec, userId, serverUrl, token, page = 1) {
   const mod = enabledModule(rec.moduleId);
   if (!mod) return [];
@@ -387,6 +455,7 @@ async function entryItems(rec, userId, serverUrl, token, page = 1) {
     () => mod.callEntry(rec.entryId, { page }));
   if (rec.entryId === 'spAlbumRow' && (!Array.isArray(list) || !list.length)) list = SP_ALBUM_FALLBACK;
   if (!Array.isArray(list)) return [];
+  await enrichSpCovers(list);
   rec.childCount = list.length; saveRegistry();
   return list.filter(x => x && (x.link || x.id)).map((raw, i) => {
     const id = registerItem(rec.moduleId, rec.libraryId, raw, rec.id);
@@ -1472,6 +1541,10 @@ async function subsonicApi(req, res, url, pathname) {
         const id = coverKey.split('~')[0];
         const rec = registry[id];
         let poster = rec ? posterOf(rec.raw || {}) : '';
+        if (rec && (!poster || poster === moduleIcon(rec.moduleId)) && /^spc:(pl|ar|al):/.test(String(rec.link || ''))) {
+          poster = await spCoverForLink(rec.link);
+          if (poster) { rec.raw = { ...(rec.raw || {}), coverUrl: poster, posterPath: poster }; saveRegistry(); }
+        }
         if (rec?.entryId && (!poster || poster === moduleIcon(rec.moduleId))) {
           try {
             const items = await entryItems(rec, user.id, '', '');
