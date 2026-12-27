@@ -1,1 +1,5 @@
-{"version": "0.3.1", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.3.1/rexemby-v0.3.1.tgz", "notes": "更新源内置，面板在线更新页只留检查更新一键操作。"}
+{
+  "version": "0.3.2",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.3.2/rexemby-v0.3.2.tgz",
+  "notes": "面板去掉导航栏 Logo 图标。"
+}

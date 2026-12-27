@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.3.1';
+const APP_VERSION = '0.3.2';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1590,18 +1590,18 @@ tr:last-child td{border-bottom:0}
 tbody tr{transition:.15s}tbody tr:hover{background:#f7f8fc}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#6d4aff}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
-.badge{display:inline-block;background:rgba(124,92,255,.18);border:1px solid rgba(124,92,255,.35);color:#6d4aff;border-radius:999px;padding:2px 11px;font-size:12px;margin-right:6px}
+.badge{display:inline-block;margin-bottom:5px;background:rgba(124,92,255,.18);border:1px solid rgba(124,92,255,.35);color:#6d4aff;border-radius:999px;padding:2px 11px;font-size:12px;margin-right:6px}
 .badge.gray{background:var(--panel2);border-color:var(--line);color:var(--mut)}
 .badge.green{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.35);color:var(--ok)}
 .badge.red{background:rgba(251,113,133,.12);border-color:rgba(251,113,133,.35);color:var(--bad)}
-.mods{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
-.mod{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px;backdrop-filter:blur(12px);transition:.18s;display:flex;flex-direction:column}
+.mods{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.mod{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0;backdrop-filter:blur(12px);transition:.18s;display:flex;flex-direction:column}
 .mod{box-shadow:0 4px 18px rgba(28,30,60,.05)}.mod:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(28,30,60,.10)}
-.modhead{display:flex;align-items:center;gap:14px;margin-bottom:12px}
-.modicon{width:54px;height:54px;border-radius:16px;flex:0 0 54px;object-fit:cover;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#fff;box-shadow:0 6px 16px rgba(28,30,60,.15)}
-.modhead .tt{min-width:0;flex:1}
-.modhead .tt b{font-size:16px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.modhead .tt span{color:var(--mut);font-size:12px}
+.modhead{display:flex;flex-direction:column;align-items:flex-start;gap:9px;margin-bottom:10px}
+.modicon{width:46px;height:46px;border-radius:14px;flex:0 0 46px;object-fit:cover;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#fff;box-shadow:0 6px 16px rgba(28,30,60,.15)}
+.modhead .tt{min-width:0;width:100%}
+.modhead .tt b{font-size:14.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modhead .tt span{color:var(--mut);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .switch{position:relative;width:50px;height:28px;flex:0 0 50px;cursor:pointer}
 .switch input{opacity:0;width:0;height:0;position:absolute}
 .switch i{position:absolute;inset:0;border-radius:999px;background:#d8dbe8;transition:.2s}
@@ -1636,14 +1636,14 @@ button.act:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(124,92,2
   .layout{flex-direction:column}
   aside{width:100%;flex:none;height:auto;position:sticky;top:0;z-index:6;flex-direction:row;align-items:center;padding:12px 14px;overflow-x:auto;gap:4px}
   .logo{padding:0 10px 0 0}.logo .mark{width:38px;height:38px;flex-basis:38px;border-radius:12px}
-  .logo div:last-child{display:none}
+  .logo{display:none}
   .navbtn{width:auto;padding:9px 13px;font-size:14px;white-space:nowrap}
   .navbtn svg{display:none}
   .sidefoot{display:none}
   .topbar{padding:14px 18px}.topbar .sub{display:none}
   main{padding:18px 16px 50px}
   .two{grid-template-columns:1fr}
-  .mods{grid-template-columns:1fr}
+  .mods{gap:9px}.mod{padding:11px;border-radius:14px}.modicon{width:38px;height:38px;flex-basis:38px;border-radius:11px;font-size:17px}.modhead{gap:7px;margin-bottom:8px}.modhead .tt b{font-size:13px}.modhead .tt span{font-size:10px}.badge{font-size:10.5px;padding:1px 7px;margin-right:4px}.switch{width:42px;height:24px;flex-basis:42px}.switch i::after{width:18px;height:18px}.switch input:checked+i::after{left:21px}button.act{padding:9px 14px;font-size:13px}
   .stats3{gap:10px}.stats3 .stat{padding:13px 10px;border-radius:14px}.stats3 .stat .ic{width:32px;height:32px;border-radius:10px;margin-bottom:9px}.stats3 .stat .ic svg{width:16px;height:16px}.stats3 .stat b{font-size:19px}.stats3 .stat span{font-size:11.5px}
   table{font-size:13px}td,th{padding:9px 8px}
 }
@@ -1661,7 +1661,7 @@ users:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="curre
 logs:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>',
 diag:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
 update:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>'};
-const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块与填写参数'],['users','账号','面板密码与播放账号'],['logs','日志','最近 100 条请求'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级']];
+const TABS=[['overview','概览','服务状态与接口地址'],['modules','模块管理','启停模块与填写参数'],['users','账号','面板密码与播放账号'],['diag','播放诊断','取址耗时与成功率'],['update','在线更新','检查新版本，一键升级'],['logs','日志','最近 100 条请求']];
 const PLAY='<svg width="46%" height="46%" viewBox="0 0 24 24" fill="#fff"><path d="M8 5.5v13l11-6.5z"/></svg>';
 const GRADS=['linear-gradient(135deg,#7c5cff,#3b82f6)','linear-gradient(135deg,#ec4899,#8b5cf6)','linear-gradient(135deg,#06b6d4,#3b82f6)','linear-gradient(135deg,#f59e0b,#ef4444)','linear-gradient(135deg,#10b981,#06b6d4)','linear-gradient(135deg,#8b5cf6,#ec4899)'];
 function stat(ic,grad,val,label){return '<div class="stat"><div class="ic" style="background:'+grad+'">'+ic+'</div><b>'+val+'</b><span>'+label+'</span></div>'}
@@ -1676,7 +1676,7 @@ async function render(){
     const pw=document.getElementById('pw');if(pw)pw.focus();return}
   const o=S.overview,cur=TABS.find(t=>t[0]===tab);
   let h='<div class="layout"><aside>'
-    +'<div class="logo"><div class="mark">'+PLAY+'</div><div><b>RexEmby</b><span>音乐 · 有声书 · 播客</span></div></div>'
+    +'<div class="logo"><div><b>RexEmby</b><span>音乐 · 有声书 · 播客</span></div></div>'
     +TABS.map(t=>'<button class="navbtn'+(tab===t[0]?' on':'')+'" onclick="tab=\\''+t[0]+'\\';render()">'+ICONS[t[0]]+t[1]+'</button>').join('')
     +'<div class="sidefoot"><span class="dot"></span>服务运行中<br>版本 v'+esc(o.version||'?')+' · 已运行 '+fmtUp(o.uptimeSec)+'</div></aside>';
   h+='<div class="content"><div class="topbar"><div><h2>'+cur[1]+'</h2></div><span class="sub">'+cur[2]+'</span><div class="sp"></div>'
