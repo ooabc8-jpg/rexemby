@@ -1,5 +1,5 @@
 {
-  "version": "0.5.5",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.5/rexemby-v0.5.5.tgz",
-  "notes": "模块参数长说明默认隐藏，点参数名旁 ? 展开；含网易云扫码风控修复。"
+  "version": "0.5.6",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.6/rexemby-v0.5.6.tgz",
+  "notes": "面板内扫码登录 QQ/酷狗/咪咕，网易云加短信验证码登录。"
 }
