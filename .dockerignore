@@ -1,0 +1,14 @@
+.git
+.gitignore
+.github
+data
+downloads
+*.log
+*.tgz
+*.tar.gz
+.env
+.env.*
+README.md
+docker-compose.yml
+update.json
+modules/*.js

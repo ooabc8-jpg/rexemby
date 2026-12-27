@@ -14,10 +14,10 @@ services:
       # BUNDLE_TOKEN: "作者给的授权码"
       # PANEL_PASSWORD: "改成你自己的面板密码"
     volumes:
-      - ./:/app
+      # 不挂整个 ./:/app（镜像自带代码，更新走拉新镜像/面板在线更新）；
+      # 只挂 data（配置/缓存/备份）和 modules（导入的自备模块，容器重建不丢）
       - ./data:/data
-    working_dir: /app
-    command: node src/server.js
+      - ./modules:/app/modules
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8097/healthz"]
       interval: 30s
