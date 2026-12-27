@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.7.25
+
+- 合并 PR #2（同表哥 SHORTDRAMA_FAKEMBY 模式）：`src/server.js` 恢复 `BUILTIN_BUNDLE` 内置默认加密包地址，无授权码、装上即用，首次启动自动拉取 xn·Music、番茄畅听、喜马拉雅、播客并内存加载。`BUNDLE_MD5_URL` / `BUNDLE_ENC_URL` / `BUNDLE_DECRYPT_URL` / `BUNDLE_TOKEN`、`data/bundle-defaults.json` 与面板自定义配置保留为可选项（面板 > 环境变量/默认文件 > 内置默认），以后想换包或上锁不用改代码。
+- README 模块包说明改成「内置默认包，装上即用」，删去「需要授权码」式表述；常见问题与安全提醒同步（401 只在自换带码包时处理）。
+- 解密服务代码（rexemby-pack，未随本版自动部署到 NAS）：`/decrypt` 只解当前官方包 md5（md5 不对 403，此前已有，现明确为官方模式）；三个包接口同 IP 限流收紧到 10 次/分钟（此前 30 次/分钟，经隧道用 `cf-connecting-ip` 分 IP，超限 429）；授权码改可选——默认不要求（配合内置默认包），设 `BUNDLE_REQUIRE_TOKEN=1` 后才强制校验授权码列表。
+
 ## v0.7.24
 
 - 修面板对齐：「更多」页分隔线缩进改用伪元素，不再把在线更新/日志整行图标推偏；媒体库预加载/下载缓存开关行去掉内联 `display:flex`（此前盖过折叠隐藏规则，未展开也露出一行且开关贴边跑偏），折叠隐藏加 `!important` 防再漏。

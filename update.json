@@ -1,1 +1,1 @@
-{"version": "0.7.24", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.24/rexemby-v0.7.24.tgz", "sha256": "29f7397e2c8f46cafceb0cda527e8c90f81f2081413f20d8788f0b49afe8504e", "notes": "修面板对齐（更多页图标/媒体库开关）、账号改名改密、导航切换丝滑。"}
+{"version": "0.7.25", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.25/rexemby-v0.7.25.tgz", "sha256": "5a2b0388f1423515e8936f69b81ca651a13a099e87a9b909e85e43b17514c1dc", "notes": "合并 PR #2：内置默认加密包、无授权码装上即用；README 同步。"}

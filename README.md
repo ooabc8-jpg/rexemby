@@ -31,7 +31,7 @@ docker run -d --name rexemby --restart unless-stopped \
   -v ./data:/data ghcr.io/shanelilili/rexemby:latest
 ```
 
-镜像由 GitHub Actions 在推 `main` 时自动构建（linux/amd64 + linux/arm64），也有版本号标签如 `ghcr.io/shanelilili/rexemby:0.7.24`。
+镜像由 GitHub Actions 在推 `main` 时自动构建（linux/amd64 + linux/arm64），也有版本号标签如 `ghcr.io/shanelilili/rexemby:0.7.25`。
 
 ### 方式二：Docker Compose
 
@@ -53,7 +53,7 @@ cd rexemby
 node src/supervisor.js
 ```
 
-环境变量：`PORT`（默认 8097）、`HOST`、`DATA_DIR`（默认 `./data`）、`PANEL_PASSWORD`（不设则首次启动自动生成，存 `data/panel-password.txt`）、`BUNDLE_MD5_URL` / `BUNDLE_ENC_URL` / `BUNDLE_DECRYPT_URL` / `BUNDLE_TOKEN`（模块包地址与授权码，可选，面板里填也可以）。
+环境变量：`PORT`（默认 8097）、`HOST`、`DATA_DIR`（默认 `./data`）、`PANEL_PASSWORD`（不设则首次启动自动生成，存 `data/panel-password.txt`）、`BUNDLE_MD5_URL` / `BUNDLE_ENC_URL` / `BUNDLE_DECRYPT_URL` / `BUNDLE_TOKEN`（模块包地址与授权码，全部可选：不填就用内置默认包，装上即用；想换自己的包或以后上锁时再填，面板里填也可以）。
 
 支持 amd64 和 arm64，NAS、树莓派都能装。
 
@@ -61,7 +61,7 @@ node src/supervisor.js
 
 1. 浏览器打开 `http://服务器IP:8097/panel`，用面板密码登录（首次自动生成的在 `data/panel-password.txt` 里看）。
 2. 进「账号」页改掉默认播放账号 `admin/admin`，也可以新建账号给家人用。面板密码在账号页最下面改。
-3. 模块包：仓库里不放明文模块，也不再内置包地址。进「媒体库」页「模块包 → 高级：包地址与授权码配置」，填作者给的 bundle.md5 地址、bundle.enc 地址、解密服务地址和授权码，保存后自动拉取加载 xn·Music、番茄畅听、喜马拉雅、播客；授权码保存后不回显，留空不改。听友FM、悦听吧、275听书、猫耳FM 启动时自动从 hub 拉取安装，之后每 6 小时检查更新。也可以用环境变量 `BUNDLE_MD5_URL` / `BUNDLE_ENC_URL` / `BUNDLE_DECRYPT_URL` / `BUNDLE_TOKEN`，或在 `data/bundle-defaults.json`（建议权限 0600）里写 `{"md5Url":"…","encUrl":"…","decryptUrl":"…","token":"…"}` 预置，面板里填的优先。
+3. 模块包：内置默认包，装上即用——仓库里不放明文模块，xn·Music、番茄畅听、喜马拉雅、播客走内置默认加密包地址，首次启动自动拉取、内存加载，不用填地址、不用授权码；之后每 6 小时自动检查更新，失败保留旧版。听友FM、悦听吧、275听书、猫耳FM 启动时自动从 hub 拉取安装，之后每 6 小时检查更新。想换自己的包或以后上锁，可在「媒体库」页「模块包 → 高级：包地址与授权码配置」里填 bundle.md5 地址、bundle.enc 地址、解密服务地址和授权码（授权码保存后不回显，留空不改，清空地址保存即恢复内置默认），也可以用环境变量 `BUNDLE_MD5_URL` / `BUNDLE_ENC_URL` / `BUNDLE_DECRYPT_URL` / `BUNDLE_TOKEN`，或在 `data/bundle-defaults.json`（建议权限 0600）里写 `{"md5Url":"…","encUrl":"…","decryptUrl":"…","token":"…"}` 预置；优先级：面板填的 > 环境变量/默认文件 > 内置默认包。
 4. 进「模块管理」页：点模块名字可以改名（留空恢复原名）；模块开关、参数（音质、LX 音源链接等）在这里改；页面下方「账号登录」区点平台图标扫码登录网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩（需配置本地 CK 登录服务地址和 Key），酷我 / 汽水 / YouTube 走模块登录页，也可以直接粘贴 Cookie。登录成功图标下会显示「已登录」。
 5. 组合建库、缓存清理在「媒体库」页；播放慢、没声音先看「播放诊断」和「日志」。
 6. 更新在「在线更新」页点「检查更新」，有新版点「立即更新」自动完成：更新包带 SHA256 校验（Release 附 `SHA256SUMS`），更新前自动备份被覆盖的文件（只留 3 份），重启后守护脚本轮询 `/healthz`，新版起不来会自动回滚旧版。容器需 `--restart unless-stopped`。
@@ -100,14 +100,14 @@ Cookie 和登录凭据只存本地 `data/config.json`（0600），面板不回�
 ## 常见问题
 
 - **面板打不开**：确认容器在跑 `docker ps`，端口没被占，防火墙放行。
-- **模块包没加载**：媒体库页看模块包卡片的错误提示，点「检查模块包更新」重试；提示授权码不对（401）就是授权码没填或填错，在「模块包 → 高级」里重新填；解密服务挂了模块加载不出来。
+- **模块包没加载**：媒体库页看模块包卡片的错误提示，点「检查模块包更新」重试；内置默认包不用填授权码，只有自己换了带授权码的包、提示 401 时才需要在「模块包 → 高级」里填对授权码（或清空地址恢复内置默认）；解密服务挂了模块加载不出来，稍后再点检查。
 - **扫码登录失败**：服务器 IP 容易被平台风控（尤其网易云），失败就粘贴 Cookie。
 - **播放一直加载**：第一次取址要几秒，预加载和缓存后会快；看播放诊断页。
 - **收藏没同步**：部分客户端收藏只存本地，不发服务端，属客户端行为。
 
 ## 安全提醒
 
-面板别直接暴露公网，内网或 Tailscale 里用；要公网访问请套 HTTPS 反向代理。模块在 `node:vm` 沙箱里运行，只跑信得过的模块。代理封面/音频流/歌词时有 SSRF 校验，拦截内网与云元数据地址（含重定向每一跳）；自建源确实在内网时可设环境变量 `ALLOW_PRIVATE_UPSTREAM=1` 放行（公网部署不推荐）。模块包接口带授权码校验，授权码只存本地配置、面板不回显；授权码别外传，泄露了找作者换一个（作者可单独吊销）。
+面板别直接暴露公网，内网或 Tailscale 里用；要公网访问请套 HTTPS 反向代理。模块在 `node:vm` 沙箱里运行，只跑信得过的模块。代理封面/音频流/歌词时有 SSRF 校验，拦截内网与云元数据地址（含重定向每一跳）；自建源确实在内网时可设环境变量 `ALLOW_PRIVATE_UPSTREAM=1` 放行（公网部署不推荐）。模块包是内置默认包、装上即用（同短剧 FAKEMBY 模式）：解密服务只解当前官方包 md5、按 IP 限流，包明文只在服务端内存加载、不落盘；这防的是拿到加密包文件看源码，不防能连上解密服务的人。如需上锁，可给解密服务开启授权码校验（`BUNDLE_REQUIRE_TOKEN=1` + 授权码列表），客户端在面板/环境变量里填 `BUNDLE_TOKEN` 即可，授权码只存本地配置、面板不回显。
 
 ## 已知限制
 
