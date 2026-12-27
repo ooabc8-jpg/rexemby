@@ -1,5 +1,5 @@
 {
-  "version": "0.6.6",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.6/rexemby-v0.6.6.tgz",
-  "notes": "修复 Spotify 三排点开只有封面没歌：飞牛连不上 Spotify 嵌入页时，歌手/This Is/热门专辑/榜单详情改走 iTunes/Deezer 兜底曲目（点播五平台匹配），跨平台匹配取址超时放宽到 45 秒。"
+  "version": "0.6.7",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.6.7/rexemby-v0.6.7.tgz",
+  "notes": "修复 Spotify 周杰伦/Billie Eilish 首点为空：固定名单详情先走 iTunes/Deezer 兜底不再等模块拉嵌入页超时，双源并发竞速，列表出来后台预热曲目。"
 }

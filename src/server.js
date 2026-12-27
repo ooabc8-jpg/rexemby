@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.6.6';
+const APP_VERSION = '0.6.7';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -496,7 +496,7 @@ function spFallbackTrack(t) {
 async function spFetchJson(url) {
   const r = await fetch(url, {
     headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15' },
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(5000),
   });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
@@ -564,23 +564,47 @@ async function spDeezerTracks(known) {
   const d = await spFetchJson(`https://api.deezer.com/artist/${art.id}/top?limit=${known.limit || 10}`);
   return (d.data || []).map(dz);
 }
+const spTrackInflight = new Map();
 async function spFallbackTracks(link) {
   const known = SP_KNOWN[link];
   if (!known) return [];
   const hit = spTrackCache.get(link);
   if (hit && hit.exp > Date.now()) return hit.tracks.map(t => ({ ...t }));
-  let tracks = [], source = '';
-  // 歌手热门 Deezer 排序更准；周杰伦要中文歌名走 iTunes CN，专辑/榜单 iTunes 更准
-  const order = (known.album || known.chart || known.country)
-    ? [['itunes', spItunesTracks], ['deezer', spDeezerTracks]]
-    : [['deezer', spDeezerTracks], ['itunes', spItunesTracks]];
-  for (const [name, fn] of order) {
-    try { tracks = await fn(known); } catch (e) { console.error('[sp-fallback]', name, link, e.cause?.code || e.message); }
-    if (tracks.length) { source = name; break; }
-  }
-  console.log('[sp-fallback]', link, source || 'none', tracks.length);
-  spTrackCache.set(link, { tracks, exp: Date.now() + (tracks.length ? 6 * 3600 * 1000 : 5 * 60 * 1000) });
-  return tracks.map(t => ({ ...t }));
+  if (spTrackInflight.has(link)) return (await spTrackInflight.get(link)).map(t => ({ ...t }));
+  const job = (async () => {
+    // iTunes 与 Deezer 并发竞速，先回来非空的胜出；串行等一家超时
+    // （每家两次请求）首点能拖十几秒，客户端等不及就显示空。
+    // 周杰伦要中文歌名，只等 iTunes CN，Deezer 中文目录排序差；
+    // 但 iTunes 失败/空时仍落 Deezer。
+    const attempts = known.country
+      ? [['itunes', spItunesTracks]]
+      : [['itunes', spItunesTracks], ['deezer', spDeezerTracks]];
+    let tracks = [], source = '';
+    // 真竞速：先回来非空的直接用，不等另一家超时
+    const winner = await new Promise(resolve => {
+      let pending = attempts.length;
+      for (const [name, fn] of attempts) {
+        fn(known).then(t => {
+          if (t && t.length) resolve({ name, tracks: t });
+          else if (--pending === 0) resolve(null);
+        }).catch(e => {
+          console.error('[sp-fallback]', name, link, e.cause?.code || e.message);
+          if (--pending === 0) resolve(null);
+        });
+      }
+    });
+    if (winner) { tracks = winner.tracks; source = winner.name; }
+    if (!tracks.length && known.country) {
+      try { tracks = await spDeezerTracks(known); if (tracks.length) source = 'deezer'; }
+      catch (e) { console.error('[sp-fallback]', 'deezer', link, e.cause?.code || e.message); }
+    }
+    console.log('[sp-fallback]', link, source || 'none', tracks.length);
+    spTrackCache.set(link, { tracks, exp: Date.now() + (tracks.length ? 6 * 3600 * 1000 : 60 * 1000) });
+    return tracks;
+  })();
+  spTrackInflight.set(link, job);
+  try { return (await job).map(t => ({ ...t })); }
+  finally { spTrackInflight.delete(link); }
 }
 async function entryItems(rec, userId, serverUrl, token, page = 1) {
   const mod = enabledModule(rec.moduleId);
@@ -590,6 +614,8 @@ async function entryItems(rec, userId, serverUrl, token, page = 1) {
   if (rec.entryId === 'spAlbumRow' && (!Array.isArray(list) || !list.length)) list = SP_ALBUM_FALLBACK;
   if (rec.entryId === 'spChartRow' && (!Array.isArray(list) || !list.length)) list = await spFallbackTracks('spc:pl:37i9dQZF1DXcBWIGoYBM5M');
   if (!Array.isArray(list)) return [];
+  // Spotify 行列表出来就后台预热兜底曲目，点开直接命中缓存不等网络
+  for (const raw of list) if (raw && SP_KNOWN[raw.link]) spFallbackTracks(raw.link).catch(() => {});
   await enrichSpCovers(list);
   rec.childCount = list.length; saveRegistry();
   return list.filter(x => x && (x.link || x.id)).map((raw, i) => {
@@ -602,14 +628,18 @@ async function entryItems(rec, userId, serverUrl, token, page = 1) {
 async function detailItems(rec, userId, serverUrl, token) {
   const mod = enabledModule(rec.moduleId);
   if (!mod) return [];
-  const detail = await cached(`detail:${rec.moduleId}:${rec.link}`, 10 * 60 * 1000, () => mod.loadDetail(rec.link));
-  let children = (detail && typeof detail === 'object' && !Array.isArray(detail))
-    ? (detail.tracks || detail.episodeItems || detail.childItems || []) : [];
-  // Spotify 卡片在飞牛拉不到嵌入页时详情为空：固定名单走 iTunes/Deezer 兜底曲目
-  let spFallback = false;
-  if (!children.length && SP_KNOWN[rec.link]) {
+  // Spotify 固定名单先走 iTunes/Deezer 兜底：飞牛拉不到嵌入页，模块
+  // loadDetail 要重试十几秒才回空，串行等它首点就超时显示空（周杰伦/
+  // Billie 首点为空、再点有歌就是这个）。兜底空了再落模块详情。
+  let detail = null, children = [], spFallback = false;
+  if (SP_KNOWN[rec.link]) {
     children = await spFallbackTracks(rec.link);
     spFallback = children.length > 0;
+  }
+  if (!children.length) {
+    detail = await cached(`detail:${rec.moduleId}:${rec.link}`, 10 * 60 * 1000, () => mod.loadDetail(rec.link));
+    children = (detail && typeof detail === 'object' && !Array.isArray(detail))
+      ? (detail.tracks || detail.episodeItems || detail.childItems || []) : [];
   }
   if (!children.length) return [];
   rec.childCount = children.length; saveRegistry();
