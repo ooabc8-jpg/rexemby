@@ -1,5 +1,5 @@
 {
-  "version": "0.5.7",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.7/rexemby-v0.5.7.tgz",
-  "notes": "QQ/酷狗/咪咕扫码取码加重试和详细错误原因，登录 Worker 地址可配置（workers.dev 被拦截时填自定义域名）。"
+  "version": "0.5.8",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.8/rexemby-v0.5.8.tgz",
+  "notes": "面板扫码登录改走本地 CK 登录服务：网易云/QQ/酷狗/咪咕/哔哩哔哩统一扫码，CK 服务地址/Key 在 xn·Music 模块参数里配置（默认 http://127.0.0.1:3900，Key 留空不改不回显）；未配置或连不上时明确提示，也可粘贴 Cookie，网易云短信登录保留。"
 }
