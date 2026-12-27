@@ -1,5 +1,5 @@
 {
-  "version": "0.5.0",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.0/rexemby-v0.5.0.tgz",
-  "notes": "封面缓存 + 面板模块操作：模块参数里可点登录/退出等 globalActions，登录页扫码后凭据自动写回。"
+  "version": "0.5.1",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.1/rexemby-v0.5.1.tgz",
+  "notes": "修复面板加载卡顿：注册表/配置异步合并落盘，封面统计后台刷新，预热单并发限流延后，面板 HTML 缓存。"
 }

@@ -14,15 +14,21 @@ const MAX_BODY = 32 * 1024 * 1024;
 function jsonStore(file) {
   let data = {};
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { data = {}; }
-  let timer = null;
+  let timer = null, writing = false, dirty = false;
   const save = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
+    timer = setTimeout(async () => {
+      if (writing) { dirty = true; return; }
+      writing = true;
       try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, JSON.stringify(data));
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+        await fs.promises.writeFile(file + '.tmp', JSON.stringify(data));
+        await fs.promises.rename(file + '.tmp', file);
       } catch (e) { console.error('[store] save failed', file, e.message); }
-    }, 200);
+      writing = false;
+      if (dirty) { dirty = false; save(); }
+    }, 1000);
+    timer.unref?.();
   };
   return {
     get: k => (Object.hasOwn(data, k) ? data[k] : null),

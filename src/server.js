@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.5.1';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -24,7 +24,27 @@ fs.mkdirSync(COVERS_DIR, { recursive: true });
 const CONFIG_FILE = path.join(DATA, 'config.json');
 let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, preloadNext: true, moduleUpdate: { lastCheck: null, results: [] } };
 try { config = { ...config, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { /* first run */ }
-function saveConfig() { fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), { mode: 0o600 }); }
+// 异步合并落盘：同步 writeFileSync+JSON.stringify 大对象会阻塞事件循环，
+// NAS 上浏览/预热时频繁触发会让 /panel、/System/Info/Public 一起超时。
+function makeSaver(file, getObj, opts = {}) {
+  let timer = null, writing = false, dirty = false, pendingSince = 0;
+  const flush = async () => {
+    timer = null;
+    if (writing) { dirty = true; return; }
+    writing = true; pendingSince = 0;
+    try { await fs.promises.writeFile(file + '.tmp', JSON.stringify(getObj(), null, opts.pretty ? 2 : 0), { mode: opts.mode || 0o644 }); await fs.promises.rename(file + '.tmp', file); }
+    catch (e) { console.error('[save] failed', file, e.message); }
+    writing = false;
+    if (dirty) { dirty = false; schedule(300); }
+  };
+  const schedule = (delay) => { clearTimeout(timer); timer = setTimeout(flush, delay); timer.unref?.(); };
+  return () => {
+    if (!pendingSince) pendingSince = Date.now();
+    // 至少等 1.5s 合并连续写入，最多推迟 8s
+    schedule(Math.max(0, Math.min(1500, 8000 - (Date.now() - pendingSince))));
+  };
+}
+const saveConfig = makeSaver(CONFIG_FILE, () => config, { pretty: true, mode: 0o600 });
 let panelPassword = process.env.PANEL_PASSWORD || config.panelPassword;
 if (!panelPassword) {
   panelPassword = crypto.randomBytes(9).toString('base64url');
@@ -107,17 +127,8 @@ function allLibraries() {
 const ITEMS_FILE = path.join(DATA, 'items.json');
 let registry = {};
 try { registry = JSON.parse(fs.readFileSync(ITEMS_FILE, 'utf8')); } catch { registry = {}; }
-let regTimer = null, regPendingSince = 0;
-function saveRegistry() {
-  // 节流落盘：持续注册时也不能无限推迟，否则重启/更新会丢条目、收藏指向不存在的 id
-  if (!regPendingSince) regPendingSince = Date.now();
-  clearTimeout(regTimer);
-  const delay = Math.max(0, Math.min(300, 2000 - (Date.now() - regPendingSince)));
-  regTimer = setTimeout(() => {
-    regPendingSince = 0;
-    try { fs.writeFileSync(ITEMS_FILE, JSON.stringify(registry)); } catch { /* ignore */ }
-  }, delay);
-}
+// 注册表可达数 MB：异步落盘 + 强合并，避免每次浏览都同步 stringify+写盘卡住面板
+const saveRegistry = makeSaver(ITEMS_FILE, () => registry);
 const sha = s => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 24);
 function registerItem(moduleId, libraryId, raw, parentId) {
   const link = String(raw.link || raw.id || '');
@@ -142,7 +153,7 @@ function registerItem(moduleId, libraryId, raw, parentId) {
 const USERDATA_FILE = path.join(DATA, 'userdata.json');
 let userData = {};
 try { userData = JSON.parse(fs.readFileSync(USERDATA_FILE, 'utf8')); } catch { userData = {}; }
-function saveUserData() { fs.writeFileSync(USERDATA_FILE, JSON.stringify(userData)); }
+const saveUserData = makeSaver(USERDATA_FILE, () => userData);
 const ud = (userId, itemId) => (userData[userId] ||= {}, userData[userId][itemId] ||= {});
 // 收藏跨账号可见（见 favoriteEntries 说明）
 function favoriteAtOf(itemId) {
@@ -267,20 +278,27 @@ function cacheStat(key, hit) {
   cacheStats.byCat[c] ||= { hits: 0, misses: 0 };
   if (hit) { cacheStats.hits++; cacheStats.byCat[c].hits++; } else { cacheStats.misses++; cacheStats.byCat[c].misses++; }
 }
+let coverDiskStats = { count: 0, bytes: 0 }, coverStatsAt = 0, coverStatsRunning = false;
+async function refreshCoverDiskStats() {
+  if (coverStatsRunning) return;
+  coverStatsRunning = true;
+  try {
+    let count = 0, bytes = 0;
+    for (const f of await fs.promises.readdir(COVERS_DIR)) {
+      if (f.endsWith('.tmp')) continue;
+      try { const st = await fs.promises.stat(path.join(COVERS_DIR, f)); if (st.isFile()) { count++; bytes += st.size; } } catch { /* ignore */ }
+    }
+    coverDiskStats = { count, bytes }; coverStatsAt = Date.now();
+  } catch { /* ignore */ } finally { coverStatsRunning = false; }
+}
 function cacheInfo() {
-  const cats = { list: { count: 0, bytes: 0 }, detail: { count: 0, bytes: 0 }, search: { count: 0, bytes: 0 }, cover: { count: 0, bytes: 0 }, resource: { count: 0, bytes: 0 } };
-  let bytes = 0;
+  // state 接口必须快速返回：封面目录统计走后台异步刷新（30s 缓存），不在请求里同步扫盘
+  if (Date.now() - coverStatsAt > 30000) refreshCoverDiskStats();
+  const cats = { list: { count: 0, bytes: 0 }, detail: { count: 0, bytes: 0 }, search: { count: 0, bytes: 0 }, cover: { count: coverDiskStats.count, bytes: coverDiskStats.bytes }, resource: { count: 0, bytes: 0 } };
+  let bytes = coverDiskStats.bytes;
   for (const [k, v] of cache) { const b = v.bytes || 0; bytes += b; const c = cacheCat(k); cats[c].count++; cats[c].bytes += b; }
   for (const c of Object.keys(cats)) { cats[c].hits = cacheStats.byCat[c]?.hits || 0; cats[c].misses = cacheStats.byCat[c]?.misses || 0; }
-  // 封面落盘缓存（data/covers）计入封面分类
-  try {
-    for (const f of fs.readdirSync(COVERS_DIR)) {
-      if (f.endsWith('.tmp')) continue;
-      const st = fs.statSync(path.join(COVERS_DIR, f));
-      if (st.isFile()) { cats.cover.count++; cats.cover.bytes += st.size; bytes += st.size; }
-    }
-  } catch { /* ignore */ }
-  return { count: cache.size + cats.cover.count, bytes, hits: cacheStats.hits, misses: cacheStats.misses, cats };
+  return { count: cache.size + coverDiskStats.count, bytes, hits: cacheStats.hits, misses: cacheStats.misses, cats };
 }
 async function cached(key, ttlMs, fn) {
   const hit = cache.get(key);
@@ -294,7 +312,8 @@ async function cached(key, ttlMs, fn) {
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
     const value = await fn();
-    let bytes = 0; try { bytes = Buffer.byteLength(JSON.stringify(value) || ''); } catch { bytes = 0; }
+    // 只估算大小，不对大列表做 JSON.stringify（同步 CPU 会卡事件循环）
+    const bytes = Array.isArray(value) ? value.length * 512 : (value && typeof value === 'object' ? Object.keys(value).length * 256 : 128);
     cache.set(key, { at: Date.now(), value, bytes });
     return value;
   })();
@@ -449,7 +468,7 @@ function prefetchResolve(recs) {
 const PRELOAD_FILE = path.join(DATA, 'preload-stats.json');
 let preloadStats = { triggered: 0, hits: 0, last: [] };
 try { preloadStats = { ...preloadStats, ...JSON.parse(fs.readFileSync(PRELOAD_FILE, 'utf8')) }; } catch { /* first run */ }
-function savePreloadStats() { try { fs.writeFileSync(PRELOAD_FILE, JSON.stringify(preloadStats)); } catch { /* ignore */ } }
+const savePreloadStats = makeSaver(PRELOAD_FILE, () => preloadStats);
 const preloadedIds = new Set();
 const preloadScheduled = new Set();
 function isTrackRec(r) {
@@ -646,7 +665,7 @@ async function serveCover(req, res, coverKey, poster, title) {
       res.writeHead(304, { 'cache-control': COVER_CACHE_CONTROL, etag });
       return res.end();
     }
-    return sendCoverBuffer(req, res, fs.readFileSync(hit.file), COVER_TYPE_BY_EXT[hit.ext] || 'image/jpeg', etag);
+    return sendCoverBuffer(req, res, await fs.promises.readFile(hit.file), COVER_TYPE_BY_EXT[hit.ext] || 'image/jpeg', etag);
   }
   cacheStat('cover:' + coverKey, false);
   try {
@@ -656,8 +675,8 @@ async function serveCover(req, res, coverKey, poster, title) {
         const { buf, contentType } = await downloadCover(poster);
         const ext = COVER_EXT_BY_TYPE[contentType] || '.jpg';
         const file = path.join(COVERS_DIR, base + ext);
-        fs.writeFileSync(file + '.tmp', buf);
-        fs.renameSync(file + '.tmp', file);
+        await fs.promises.writeFile(file + '.tmp', buf);
+        await fs.promises.rename(file + '.tmp', file);
         return { buf, contentType };
       })();
       coverInflight.set(base, job);
@@ -1139,28 +1158,27 @@ function classifyEntry(entryId) {
   if (/artist/i.test(entryId)) return 'artist';
   return 'genre';
 }
-let coverWarmRunning = false;
-async function prewarmEntryCovers() {
+let coverWarmRunning = false, coverWarmLastAt = 0;
+async function prewarmEntryCovers(force = false) {
   if (coverWarmRunning) return;
-  coverWarmRunning = true;
+  // 限流：10 分钟内不重复预热（getPlaylists 等请求不得反复触发模块调用挤占事件循环）
+  if (!force && Date.now() - coverWarmLastAt < 10 * 60 * 1000) return;
+  coverWarmRunning = true; coverWarmLastAt = Date.now();
   try {
     const lib = LIBRARIES[0];
     const entries = libraryRootItems(lib, '').filter(e => classifyEntry(registry[e.Id]?.entryId || '') !== 'hidden');
     const queue = entries.filter(e => { const r = registry[e.Id]; return !r.raw?.coverUrl || r.raw.coverUrl === moduleIcon(r.moduleId); })
       .sort((a, b) => (/^(featuredPlaylists|playlists|blRow|spChartRow|spThisIsRow|amPickRow)$/.test(registry[a.Id]?.entryId || '') ? 0 : 1) - (/^(featuredPlaylists|playlists|blRow|spChartRow|spThisIsRow|amPickRow)$/.test(registry[b.Id]?.entryId || '') ? 0 : 1));
-    let i = 0;
-    const worker = async () => {
-      while (i < queue.length) {
-        const e = queue[i++];
-        const rec = registry[e.Id];
-        try {
-          const items = await entryItems(rec, '', '', '');
-          const first = items.find(it => posterOf(registry[it.Id]?.raw || {}));
-          if (first) { rec.raw.coverUrl = posterOf(registry[first.Id].raw); rec.childCount = items.length; saveRegistry(); }
-        } catch { /* ignore */ }
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
+    // 单并发 + 间隔：预热是后台活，不能和面板/播放抢事件循环
+    for (const e of queue) {
+      const rec = registry[e.Id];
+      try {
+        const items = await entryItems(rec, '', '', '');
+        const first = items.find(it => posterOf(registry[it.Id]?.raw || {}));
+        if (first) { rec.raw.coverUrl = posterOf(registry[first.Id].raw); rec.childCount = items.length; saveRegistry(); }
+      } catch { /* ignore */ }
+      await new Promise(r => setTimeout(r, 800));
+    }
     console.log('[rexemby] entry covers prewarmed', queue.length);
   } finally { coverWarmRunning = false; }
 }
@@ -2129,12 +2147,12 @@ async function panelApi(req, res, url, pathname) {
   }
   if (pathname === '/api/panel/cache/clear' && req.method === 'POST') {
     cache.clear();
-    try { for (const f of fs.readdirSync(COVERS_DIR)) fs.unlinkSync(path.join(COVERS_DIR, f)); } catch { /* ignore */ }
+    (async () => { try { for (const f of await fs.promises.readdir(COVERS_DIR)) await fs.promises.unlink(path.join(COVERS_DIR, f)).catch(() => {}); coverDiskStats = { count: 0, bytes: 0 }; coverStatsAt = Date.now(); } catch { /* ignore */ } })();
     return sendJson(res, 200, { ok: true, cache: cacheInfo() });
   }
   if (pathname === '/api/panel/cache/refresh' && req.method === 'POST') {
     for (const k of [...cache.keys()]) if (!k.startsWith('res:')) cache.delete(k);
-    prewarmEntryCovers();
+    prewarmEntryCovers(true);
     // 后台预热各库前几个入口列表
     (async () => {
       for (const lib of allLibraries().slice(0, 8)) {
@@ -2246,7 +2264,9 @@ async function panelApi(req, res, url, pathname) {
   }
   return sendJson(res, 404, { error: 'not found' });
 }
-function panelHtml() {
+let _panelHtmlCache = null;
+function panelHtml() { if (_panelHtmlCache) return _panelHtmlCache; const html = panelHtmlBuild(); _panelHtmlCache = html; return html; }
+function panelHtmlBuild() {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RexEmby 管理台</title><style>
 :root{--bg:#f5f6fa;--panel:#ffffff;--panel2:#f0f1f7;--line:#e4e6f0;--txt:#1c1e2e;--mut:#767b92;--acc1:#7c5cff;--acc2:#3b82f6;--grad:linear-gradient(135deg,#7c5cff,#3b82f6);--ok:#0da678;--bad:#e5486c;--r:18px}
@@ -2546,4 +2566,4 @@ render();
 </script></body></html>`;
 }
 
-server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); setTimeout(() => prewarmEntryCovers(), 3000); });
+server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.(); });

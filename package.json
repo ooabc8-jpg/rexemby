@@ -11,5 +11,5 @@
     "start": "node src/server.js",
     "test": "node test/e2e.js"
   },
-  "version": "0.5.0"
+  "version": "0.5.1"
 }
