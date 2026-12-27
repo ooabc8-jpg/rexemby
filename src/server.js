@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.4';
+const APP_VERSION = '0.4.5';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -894,7 +894,7 @@ async function starredSongs(userId) {
     if (r.kind === 'track' || isSong(r.raw || {})) {
       if (!seen.has(r.id)) { seen.add(r.id); out.push(subSong(r, userId)); }
     } else if (!r.entryId) {
-      // 收藏的是专辑/歌单：展开其曲目进「我的收藏」播放列表
+      // 收藏的是专辑/歌单：展开其曲目进收藏歌曲列表
       try {
         const items = await detailItems(r, userId, '', '');
         for (const it of items) {
@@ -1134,13 +1134,8 @@ async function subsonicApi(req, res, url, pathname) {
           songCount: registry[e.Id]?.childCount ?? 0, duration: 0,
           created: new Date().toISOString(), changed: new Date().toISOString(), coverArt: coverArtId(registry[e.Id]),
         }));
-        const favSongs = await starredSongs(user.id);
-        playlist.unshift({
-          id: FAVORITES_PLAYLIST_ID, name: '我的收藏', owner: user.name, public: false,
-          songCount: favSongs.length, duration: favSongs.reduce((a, x) => a + (x.duration || 0), 0),
-          created: new Date().toISOString(), changed: new Date().toISOString(),
-          coverArt: favSongs[0]?.coverArt || FAVORITES_PLAYLIST_ID,
-        });
+        // 「我的收藏」不放进播放列表：收藏只走 getAlbumList2 type=starred / getStarred2，
+        // Rex 首页第三排拉的就是 starred，放进 getPlaylists 只会让收藏出现在最下面的播放列表行。
         return subJson(res, { playlists: { playlist } });
       }
       case 'getPlaylist': {

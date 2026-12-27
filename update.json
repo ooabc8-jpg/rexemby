@@ -1,5 +1,5 @@
 {
-  "version": "0.4.4",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.4/rexemby-v0.4.4.tgz",
-  "notes": "预加载修复：stream 播放时触发下一首预解析，统计落盘重启不清零。"
+  "version": "0.4.5",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.5/rexemby-v0.4.5.tgz",
+  "notes": "收藏不再放进播放列表，只走首页第三排 starred。"
 }
