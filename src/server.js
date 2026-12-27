@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.5.4';
+const APP_VERSION = '0.5.5';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2514,7 +2514,7 @@ img.modicon{object-fit:contain;background:#fff}
 label.fl{display:block;font-size:13px;color:var(--mut);margin:12px 0 6px}
 textarea{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:13px;font-family:ui-monospace,Menlo,monospace;outline:none}input[type=text],input[type=password],select{width:100%;background:#f7f8fc;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14px;outline:none;transition:.18s}
 input:focus,select:focus{border-color:var(--acc1);box-shadow:0 0 0 3px rgba(124,92,255,.25)}
-small.d{color:var(--mut);font-size:12px;display:block;margin-top:5px;line-height:1.6}
+small.d{color:var(--mut);font-size:12px;display:none;margin-top:5px;line-height:1.6}small.d.open{display:block}.qbtn{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1px solid var(--line);background:#eef0ff;color:#5b3df0;font-size:11px;line-height:1;cursor:pointer;padding:0;margin-left:5px;vertical-align:1px;font-family:inherit}
 button.act{background:var(--grad);color:#fff;border:0;border-radius:12px;padding:11px 24px;font-size:14.5px;cursor:pointer;margin-top:16px;box-shadow:0 8px 20px rgba(124,92,255,.38);transition:.18s}
 button.act:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(124,92,255,.5)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
@@ -2640,7 +2640,7 @@ async function render(){
       {
         c+='<button type="button" class="ptoggle" aria-expanded="false" onclick="toggleParams(this)">▸ 模块参数（'+mod.globalParams.length+' 项）</button><div class="pbody">';
         for(const p of mod.globalParams){
-          c+='<label class="fl">'+esc(p.title)+' <span class="mono">'+esc(p.name)+'</span>'+(p.hasValue&&p.sensitive?' · 已设置，留空不改':'')+'</label>';
+          c+='<label class="fl">'+esc(p.title)+' <span class="mono">'+esc(p.name)+'</span>'+(p.hasValue&&p.sensitive?' · 已设置，留空不改':'')+(p.description?' <button type="button" class="qbtn" aria-expanded="false" title="说明" onclick="toggleDesc(this)">?</button>':'')+'</label>';
           if(p.enumOptions)c+='<select id="gp-'+mod.id+'-'+p.name+'">'+p.enumOptions.map(o=>'<option value="'+esc(o.value)+'"'+(o.value===p.value?' selected':'')+'>'+esc(o.title)+'</option>').join('')+'</select>';
           else c+='<input id="gp-'+mod.id+'-'+p.name+'" type="'+(p.sensitive?'password':'text')+'" value="'+esc(p.value||'')+'" placeholder="'+(p.sensitive&&p.hasValue?'••••••（已设置）':'')+'">';
           if(p.description)c+='<small class="d">'+esc(p.description)+'</small>';
@@ -2741,6 +2741,7 @@ async function render(){
 async function login(){try{const r=await api('/api/panel/login','POST',{password:document.getElementById('pw').value.trim()},10000);if(r.token)lsSet(r.token);render()}catch(e){alert(e===401?'登录失败：密码不对':'登录失败：'+(e&&e.message?e.message:e))}}
 async function savePanelPw(){try{await api('/api/panel/password','POST',{current:document.getElementById('pc').value,next:document.getElementById('pn').value});alert('面板密码已修改')}catch(e){alert('修改失败：当前密码不对或新密码太短')}}
 function toggleParams(btn){const body=btn.nextElementSibling;const open=body.classList.toggle('open');btn.setAttribute('aria-expanded',open);btn.textContent=(open?'▾ ':'▸ ')+btn.textContent.slice(2)}
+function toggleDesc(btn){const lab=btn.closest('label');const d=lab&&lab.nextElementSibling&&lab.nextElementSibling.nextElementSibling;if(d&&d.classList.contains('d'))btn.setAttribute('aria-expanded',d.classList.toggle('open'))}
 function newUser(){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');document.getElementById('un').value='';document.getElementById('up').value='';document.getElementById('un').focus()}
 function pickUser(el){document.querySelectorAll('.userchip').forEach(c=>c.classList.remove('sel'));document.querySelectorAll('.userdel').forEach(b=>b.style.display='none');el.classList.add('sel');const d=el.parentElement.querySelector('.userdel');if(d)d.style.display='';document.getElementById('un').value=el.dataset.name;document.getElementById('up').focus()}
 async function saveUser(){await api('/api/panel/user','POST',{name:document.getElementById('un').value,password:document.getElementById('up').value});alert('已保存');render()}

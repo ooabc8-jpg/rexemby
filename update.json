@@ -1,5 +1,5 @@
 {
-  "version": "0.5.4",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.4/rexemby-v0.5.4.tgz",
-  "notes": "网易云扫码改用新版 type=3 接口，避开旧接口 8821 风控；风控码明确提示粘贴 Cookie。"
+  "version": "0.5.5",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.5.5/rexemby-v0.5.5.tgz",
+  "notes": "模块参数长说明默认隐藏，点参数名旁 ? 展开；含网易云扫码风控修复。"
 }
