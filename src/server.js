@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.4.7';
+const APP_VERSION = '0.4.8';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -160,8 +160,19 @@ function posterOf(raw) {
   const s = String(u || '');
   return s.startsWith('//') ? 'https:' + s : s;
 }
+function parseDurationSec(raw) {
+  let d = Number(raw?.duration || raw?.durationSeconds || raw?.durationSec || 0);
+  if (!(d > 0)) {
+    const t = String(raw?.durationText || raw?.interval || raw?.duration || '');
+    const parts = t.split(':').map(Number);
+    if (parts.length >= 2 && parts.every(n => !isNaN(n))) d = parts.reduce((a, n) => a * 60 + n, 0);
+  }
+  if (!(d > 0)) return 0;
+  if (d > 100000) d = d / 1000; // 毫秒
+  return Math.round(d);
+}
 function durationTicks(raw) {
-  const d = Number(raw.duration || raw.durationSeconds || 0);
+  const d = parseDurationSec(raw);
   return d > 0 ? Math.round(d * TICKS) : undefined;
 }
 function isSong(raw) { return raw.mediaType === 'song' || raw.mediaType === 'track'; }
@@ -510,6 +521,7 @@ async function streamResource(req, res, rec) {
   const container = containerOf(playUrl);
   const out = {};
   for (const k of ['content-length', 'content-range', 'accept-ranges']) { const v = upstream.headers.get(k); if (v) out[k] = v; }
+  if (upstream.headers.get('content-encoding')) delete out['content-length'];
   // 上游常把 FLAC 标 audio/mpeg，以容器为准；无扩展名时才信上游
   const upType = upstream.headers.get('content-type') || '';
   out['content-type'] = /\.(flac|mp3|m4a|aac|ogg|opus|wav|ape|mgg|mp4)(?:\?|#|$)/i.test(playUrl) ? (MIME[container] || upType || 'audio/mpeg') : (upType || MIME[container] || 'audio/mpeg');
@@ -522,7 +534,8 @@ async function streamResource(req, res, rec) {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (!res.write(Buffer.from(value))) await new Promise(r => res.once('drain', r));
+        if (!res.write(Buffer.from(value))) await new Promise(r => { res.once('drain', r); res.once('close', r); });
+        if (res.destroyed || res.writableEnded) break;
       }
     } catch { /* client gone */ }
   }
@@ -820,7 +833,7 @@ function subSong(rec, userId) {
     id: rec.id, parent: rec.parentId, isDir: false, title: clean(raw.title || raw.name) || '未命名',
     album: clean(raw.albumName) || rec.parentTitle || '', albumId: rec.parentId,
     artist, artistId: artistIdOf(artist), coverArt: coverArtId(rec),
-    duration: Number(raw.duration || raw.durationSeconds || 0) || undefined,
+    duration: parseDurationSec(raw), size: Math.round(parseDurationSec(raw) * (rec.container === 'flac' ? 1000 : 320) * 1000 / 8) || undefined, samplingRate: 44100, channelCount: 2, discNumber: 1, isVideo: false, explicitStatus: 'clean',
     bitRate: rec.container === 'flac' ? 1000 : 320, suffix: rec.container || 'mp3', contentType: MIME[rec.container] || 'audio/mpeg',
     path: clean(raw.title || rec.id), type: 'music', playCount: Number(d.playCount || 0),
     starred: favoriteAtOf(rec.id) ? new Date(favoriteAtOf(rec.id)).toISOString() : undefined,
@@ -1346,8 +1359,18 @@ async function subsonicApi(req, res, url, pathname) {
         return streamResource(req, res, rec);
       }
       case 'getLyricsBySongId': return subJson(res, { lyricsList: { structuredLyrics: [] } });
-      case 'getPlayQueue': return subJson(res, { playQueue: { entry: [] } });
-      case 'savePlayQueue': return subJson(res, {});
+      case 'getPlayQueue': {
+        const pq = (config.playQueues || {})[user.id] || {};
+        const entry = (pq.ids || []).map(id => registry[String(id).split('~')[0]]).filter(Boolean).map(r => subSong(r, user.id));
+        return subJson(res, { playQueue: { entry, current: pq.current || entry[0]?.id, position: Number(pq.position || 0), username: user.name, changed: pq.changed || new Date().toISOString(), changedBy: 'Rex' } });
+      }
+      case 'savePlayQueue': {
+        config.playQueues ||= {};
+        config.playQueues[user.id] = { ids: q.getAll('id'), current: q.get('current') || '', position: Number(q.get('position') || 0), changed: new Date().toISOString() };
+        saveConfig();
+        console.log('[playqueue] save', user.name, config.playQueues[user.id].ids.length, 'current=' + config.playQueues[user.id].current);
+        return subJson(res, {});
+      }
       default: {
         // 未知 method 返回 ok 而不是报错，避免客户端因一个不支持的调用放弃整条收藏流程；
         // 打日志（不含 u/p/t/s 鉴权参数）方便下次看 Rex 实际调了什么

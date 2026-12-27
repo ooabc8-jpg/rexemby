@@ -1,5 +1,5 @@
 {
-  "version": "0.4.7",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.7/rexemby-v0.4.7.tgz",
-  "notes": "Subsonic 响应 type 改为 navidrome 并补 OpenSubsonic 扩展声明与 getUser 角色，尝试让 Rex 开放收藏/歌单写操作。"
+  "version": "0.4.8",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.4.8/rexemby-v0.4.8.tgz",
+  "notes": "修复连播：duration 统一解析（秒/毫秒/文本），歌曲补 size 等字段，stream 编码时不转发错误 content-length，播放队列持久化。"
 }
