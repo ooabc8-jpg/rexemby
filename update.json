@@ -1,5 +1,5 @@
 {
-  "version": "0.7.4",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.4/rexemby-v0.7.4.tgz",
-  "notes": "有声书详情严格解码修复：补 missingParts、audioFile.invalid、track.ino 等真实 ABS 必填字段，contentUrl 改 ino 格式。"
+  "version": "0.7.5",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.5/rexemby-v0.7.5.tgz",
+  "notes": "猫耳FM 章节标题与时长补齐：集名不再只有数字，时长不再全是 10:00。"
 }

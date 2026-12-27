@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.4';
+const APP_VERSION = '0.7.5';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -2000,12 +2000,45 @@ function absLibrary(l) {
   return { id: l.id, name: l.name, folders: [{ id: l.id + '-folder', fullPath: '/' + l.id, libraryId: l.id, addedAt: Date.now() }], displayOrder: absLibs().findIndex(x => x.id === l.id) + 1, icon: l.mediaType === 'book' ? 'audiobookshelf' : 'podcast', mediaType: l.mediaType, provider: 'google', settings: { coverAspectRatio: l.mediaType === 'book' ? 0 : 1, disableWatcher: false, skipMatchingMediaWithAsin: false, skipMatchingMediaWithIsbn: false, autoScanCronExpression: null, audiobooksOnly: false, hideSingleBookSeries: false, onlyShowLaterBooksInContinueSeries: false, metadataPrecedence: ['folderStructure', 'audioMetatags', 'nfoFile', 'txtFiles', 'opfFile', 'absMetadata'] }, createdAt: Date.now(), lastUpdate: Date.now() };
 }
 function durationSec(raw) {
-  const d = Number(raw.duration || raw.durationSeconds || 0);
-  if (d > 0) return d > 100000 ? d / 1000 : d;
-  const t = String(raw.durationText || raw.interval || '');
-  const parts = t.split(':').map(Number);
-  if (parts.length >= 2 && parts.every(n => !isNaN(n))) return parts.reduce((a, n) => a * 60 + n, 0);
+  if (!raw || typeof raw !== 'object') return 0;
+  for (const k of ['durationMs', 'durationInMillis', 'durationMillis']) {
+    const ms = Number(raw[k] || 0);
+    if (ms > 0) return Math.round(ms / 1000);
+  }
+  for (const k of ['duration', 'durationSeconds', 'durationSec', 'length', 'playTime', 'timeLength', 'soundDuration', 'audioDuration', 'duration_seconds', 'sound_duration']) {
+    const v = raw[k];
+    const d = Number(v || 0);
+    if (d > 0) return Math.round(d > 100000 ? d / 1000 : d);
+    const sec = durationTextSec(v);
+    if (sec > 0) return sec;
+  }
+  for (const k of ['durationText', 'interval', 'lengthText', 'timeText', 'duration_text']) {
+    const sec = durationTextSec(raw[k]);
+    if (sec > 0) return sec;
+  }
   return 0;
+}
+function durationTextSec(v) {
+  const t = String(v ?? '').trim();
+  if (!t) return 0;
+  const parts = t.split(':').map(Number);
+  if (parts.length >= 2 && parts.every(n => !isNaN(n))) return Math.round(parts.reduce((a, n) => a * 60 + n, 0));
+  const m = t.match(/(?:(\d+)\s*(?:小时|h))?\s*(?:(\d+)\s*(?:分钟|分|m))?\s*(?:(\d+)\s*(?:秒|s))?/i);
+  if (m && (m[1] || m[2] || m[3])) return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+  return 0;
+}
+// 猫耳模块 episodeItem 把剧名放 title、集名放 description，且不带时长；
+// 章节标题优先集名字段，title 与父级同名时用 description（限短文本，避免简介当标题）
+function absChapterTitle(rec, ch, i) {
+  const raw = ch.raw || {};
+  const parentTitle = clean(rec?.raw?.title || rec?.raw?.name);
+  const own = clean(raw.episodeTitle || raw.chapterTitle || raw.soundstr || raw.name);
+  if (own && own !== parentTitle) return own;
+  const title = clean(raw.title);
+  if (title && title !== parentTitle) return title;
+  const desc = clean(raw.description || raw.overview);
+  if (desc && desc !== parentTitle && desc.length <= 120) return desc;
+  return title || ('第' + (i + 1) + '章');
 }
 function absAuthor(raw) {
   const peoples = Array.isArray(raw.peoples) ? raw.peoples : [];
@@ -2053,6 +2086,36 @@ function absRegistryChapters(rec) {
   return Object.values(registry).filter(r => r.parentId === rec.id && r.kind === 'track')
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
+async function enrichMissevanChapters(rec, chs) {
+  // 猫耳模块不返回集时长，服务端按 drama id 补拉上游目录，把 name/duration 写回章节 raw
+  const m = String(rec.link || '').match(/^missevan:\/\/drama\/(\d+)$/);
+  if (!m || !chs.length) return;
+  if (chs.every(ch => durationSec(ch.raw || {}) > 0)) return;
+  try {
+    const resp = await fetch('https://www.missevan.com/dramaapi/getdrama?drama_id=' + m[1], {
+      headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://www.missevan.com/' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const rows = [];
+    for (const g of ['episode', 'music', 'ft']) if (Array.isArray(data?.info?.episodes?.[g])) rows.push(...data.info.episodes[g]);
+    const bySound = new Map(rows.map(r => [String(r.sound_id ?? r.id ?? ''), r]));
+    let changed = false;
+    for (const ch of chs) {
+      const sid = String(ch.link || '').match(/^missevan:\/\/sound\/(\d+)$/)?.[1];
+      const row = sid && bySound.get(sid);
+      if (!row) continue;
+      // 猫耳 duration 单位不一：新音频毫秒（895264=895s），老广播剧百分秒（42997=430s），短音频秒
+      const rawDur = Number(row.duration || 0);
+      const dur = rawDur > 100000 ? Math.round(rawDur / 1000) : rawDur > 10000 ? Math.round(rawDur / 100) : durationSec(row);
+      const name = clean(row.name || row.soundstr);
+      if (dur > 0 && !(durationSec(ch.raw || {}) > 0)) { ch.raw = { ...(ch.raw || {}), duration: dur }; changed = true; }
+      if (name && !ch.raw?.episodeTitle) { ch.raw = { ...(ch.raw || {}), episodeTitle: name }; changed = true; }
+    }
+    if (changed) saveRegistry();
+  } catch (err) { console.error('[abs] missevan enrich', rec.id, err.message); }
+}
 async function absChapters(rec) {
   // 章节缓存 30 分钟：点开详情不再每次重拉模块 loadDetail+重注册几千章（飞牛首点超时显示空）
   return cached(`abs-chapters:${rec.id}`, 30 * 60 * 1000, async () => {
@@ -2060,6 +2123,7 @@ async function absChapters(rec) {
     const chs = items.map(it => registry[it.Id]).filter(Boolean);
     const out = chs.length ? chs : absRegistryChapters(rec);
     if (!out.length) throw new Error('abs chapters empty'); // 空结果不入缓存，否则模块偶发失败后 30 分钟点开都是空
+    if (rec.moduleId === 'forward.missevan.audio') await enrichMissevanChapters(rec, out);
     return out;
   });
 }
@@ -2119,7 +2183,7 @@ function absItem(rec, absLibIn, userId, expanded, chapters) {
     addedAt: rec.at || Date.now(), updatedAt: rec.at || Date.now(), lastScan: null, scanVersion: null, isMissing: false, isInvalid: false,
     mediaType: absLib.mediaType, media: null,
     // expanded 时 libraryFiles 是真实文件清单；空数组会让严格客户端把书当无文件
-    libraryFiles: (expanded && chapters) ? chapters.map((ch, i) => ({ ino: absInoOf(ch.id), metadata: absFileMeta(ch, i), addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now(), fileType: 'audio' })) : [],
+    libraryFiles: (expanded && chapters) ? chapters.map((ch, i) => ({ ino: absInoOf(ch.id), metadata: absFileMeta(rec, ch, i), addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now(), fileType: 'audio' })) : [],
     numFiles: chapters ? chapters.length : (rec.childCount || 1), size: estSize,
     collapsedSeries: null, sequence: null, seriesSequence: null, rssFeed: null, episodesDownloading: [],
     userMediaProgress: null, userMediaProgressId: null,
@@ -2136,7 +2200,7 @@ function absItem(rec, absLibIn, userId, expanded, chapters) {
     };
     item.recentEpisode = episodes[0] || null;
   } else {
-    const chs = (chapters || []).map((ch, i) => ({ id: i, start: 0, end: absChapterDur(ch), title: clean(ch.raw?.title) || ('第' + (i + 1) + '章') }));
+    const chs = (chapters || []).map((ch, i) => ({ id: i, start: 0, end: absChapterDur(ch), title: absChapterTitle(rec, ch, i) }));
     let acc = 0; for (const c of chs) { c.start = acc; acc += (c.end || 0); c.end = acc; }
     item.media = {
       id: 'med-' + rec.id, libraryItemId: rec.id, metadata: absMetadata(rec, absLib),
@@ -2150,28 +2214,28 @@ function absItem(rec, absLibIn, userId, expanded, chapters) {
       ...(expanded ? { chapters: chs } : {}),
     };
     if (expanded && chapters) {
-      item.media.audioFiles = chapters.map((ch, i) => absAudioFile(ch, i));
+      item.media.audioFiles = chapters.map((ch, i) => absAudioFile(rec, ch, i));
       let off = 0;
       item.media.tracks = chapters.map((ch, i) => { const t = absTrack(rec, ch, i, null, off); off += t.duration || 0; return t; });
     }
   }
   return item;
 }
-function absFileMeta(ch, i) {
+function absFileMeta(rec, ch, i) {
   const at = ch.at || Date.now();
-  const name = (clean(ch.raw?.title) || ('track' + (i + 1))).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) + '.mp3';
+  const name = absChapterTitle(rec, ch, i).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) + '.mp3';
   return { filename: name, ext: '.mp3', path: '/' + ch.id + '/' + name, relPath: ch.id + '/' + name, size: absChapterDur(ch) * 16000, mtimeMs: at, ctimeMs: at, birthtimeMs: at, addedAt: at, updatedAt: at };
 }
-function absAudioFile(ch, i) {
+function absAudioFile(rec, ch, i) {
   const at = ch.at || Date.now();
-  return { index: i + 1, ino: absInoOf(ch.id), metadata: absFileMeta(ch, i), addedAt: at, updatedAt: at, trackNumFromMeta: i + 1, discNumFromMeta: 1, trackNumFromFilename: i + 1, discNumFromFilename: 1, manuallyVerified: false, invalid: false, exclude: false, error: null, format: 'MP3', duration: absChapterDur(ch), bitRate: 128000, language: null, codec: 'mp3', timeBase: '1/1000', channels: 2, channelLayout: 'stereo', chapters: [], embeddedCoverArt: null, metaTags: {}, mimeType: 'audio/mpeg' };
+  return { index: i + 1, ino: absInoOf(ch.id), metadata: absFileMeta(rec, ch, i), addedAt: at, updatedAt: at, trackNumFromMeta: i + 1, discNumFromMeta: 1, trackNumFromFilename: i + 1, discNumFromFilename: 1, manuallyVerified: false, invalid: false, exclude: false, error: null, format: 'MP3', duration: absChapterDur(ch), bitRate: 128000, language: null, codec: 'mp3', timeBase: '1/1000', channels: 2, channelLayout: 'stereo', chapters: [], embeddedCoverArt: null, metaTags: {}, mimeType: 'audio/mpeg' };
 }
 function absTrack(rec, ch, i, token, startOffset = 0) {
-  return { index: i + 1, ino: absInoOf(ch.id), startOffset, duration: absChapterDur(ch), title: clean(ch.raw?.title) || ('第' + (i + 1) + '章'), contentUrl: '/api/items/' + rec.id + '/file/' + absInoOf(ch.id) + (token ? '?token=' + encodeURIComponent(token) : ''), mimeType: 'audio/mpeg', codec: 'mp3', metadata: absFileMeta(ch, i) };
+  return { index: i + 1, ino: absInoOf(ch.id), startOffset, duration: absChapterDur(ch), title: absChapterTitle(rec, ch, i), contentUrl: '/api/items/' + rec.id + '/file/' + absInoOf(ch.id) + (token ? '?token=' + encodeURIComponent(token) : ''), mimeType: 'audio/mpeg', codec: 'mp3', metadata: absFileMeta(rec, ch, i) };
 }
 function absEpisode(rec, ch, i) {
   const raw = ch.raw || {};
-  return { id: ch.id, oldEpisodeId: null, libraryItemId: rec.id, podcastId: 'med-' + rec.id, index: i + 1, season: null, episode: String(i + 1), episodeType: 'full', title: clean(raw.title) || ('第' + (i + 1) + '集'), subtitle: null, description: clean(raw.description || raw.overview) || null, pubDate: null, publishedAt: null, guid: ch.id, enclosure: null, duration: durationSec(raw) || 600, size: absChapterDur(ch) * 16000, audioFile: absAudioFile(ch, i), audioTrack: absTrack(rec, ch, i, null), chapters: [], addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now() };
+  return { id: ch.id, oldEpisodeId: null, libraryItemId: rec.id, podcastId: 'med-' + rec.id, index: i + 1, season: null, episode: String(i + 1), episodeType: 'full', title: absChapterTitle(rec, ch, i), subtitle: null, description: clean(raw.description || raw.overview) || null, pubDate: null, publishedAt: null, guid: ch.id, enclosure: null, duration: durationSec(raw) || 600, size: absChapterDur(ch) * 16000, audioFile: absAudioFile(rec, ch, i), audioTrack: absTrack(rec, ch, i, null), chapters: [], addedAt: ch.at || Date.now(), updatedAt: ch.at || Date.now() };
 }
 async function proxyStream(req, res, rec) { return streamResource(req, res, rec); }
 function absSaveProgress(userId, itemId, episodeId, body) {
