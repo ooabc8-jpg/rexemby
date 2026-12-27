@@ -1,5 +1,5 @@
 {
-  "version": "0.7.16",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.16/rexemby-v0.7.16.tgz",
-  "notes": "TVBox py 爬虫源兼容，导入自动失效检测，面板显示可用/部分失效/已失效。"
+  "version": "0.7.17",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.17/rexemby-v0.7.17.tgz",
+  "notes": "加密包加固：仓库不再写死包地址，改环境变量/面板填地址+授权码，接口带 Authorization 校验。"
 }

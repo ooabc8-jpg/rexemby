@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.16';
+const APP_VERSION = '0.7.17';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule, PyModule } = require('./runtime');
@@ -196,21 +196,17 @@ async function ensureHubModules(checkUpdates = false) {
 // 这类模块要接入，需作者提供解密服务包或明文版，填到面板「加密包」即可。
 const bundleModuleIds = new Set();
 let bundleChecking = false;
-// 内置默认包地址：作者加密包，别人部署自动加载，不用填。
-// 部署环境可用环境变量 BUNDLE_MD5_URL / BUNDLE_ENC_URL / BUNDLE_DECRYPT_URL
-// 或 DATA/bundle-defaults.json 覆盖；面板配置留空 = 用内置默认，填了 = 覆盖默认。
-const BUILTIN_BUNDLE = {
-  md5Url: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98/bundle.md5',
-  encUrl: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98/bundle.enc',
-  decryptUrl: 'https://xn.yliii.kdns.fr/db9b45e71ec768b3adcdbd42f2c49e98',
-};
+// 包地址与授权码不写死在公开代码里：只读环境变量
+// BUNDLE_MD5_URL / BUNDLE_ENC_URL / BUNDLE_DECRYPT_URL / BUNDLE_TOKEN，
+// 或 DATA/bundle-defaults.json（字段 md5Url/encUrl/decryptUrl/token，建议 0600）；
+// 面板里填的优先，留空用环境变量/默认文件。授权码只存本地配置，不回显、不打日志。
 function bundleDefaults() {
   let file = {};
   try { file = JSON.parse(fs.readFileSync(path.join(DATA, 'bundle-defaults.json'), 'utf8')); } catch { /* no defaults file */ }
-  const pick = (env, key) => String(process.env[env] || file[key] || BUILTIN_BUNDLE[key] || '').trim();
-  return { md5Url: pick('BUNDLE_MD5_URL', 'md5Url'), encUrl: pick('BUNDLE_ENC_URL', 'encUrl'), decryptUrl: pick('BUNDLE_DECRYPT_URL', 'decryptUrl') };
+  const pick = (env, key) => String(process.env[env] || file[key] || '').trim();
+  return { md5Url: pick('BUNDLE_MD5_URL', 'md5Url'), encUrl: pick('BUNDLE_ENC_URL', 'encUrl'), decryptUrl: pick('BUNDLE_DECRYPT_URL', 'decryptUrl'), token: pick('BUNDLE_TOKEN', 'token') };
 }
-function bundleCfg() { config.bundle ||= { md5Url: '', encUrl: '', decryptUrl: '', state: {} }; config.bundle.state ||= {}; return config.bundle; }
+function bundleCfg() { config.bundle ||= { md5Url: '', encUrl: '', decryptUrl: '', token: '', state: {} }; config.bundle.state ||= {}; return config.bundle; }
 // 面板统一显示 xn 域名；本机拉包内部改走解密服务本地端口，不绕公网/DNS/隧道。
 const BUNDLE_DISPLAY_ORIGIN = 'https://xn.yliii.kdns.fr';
 const BUNDLE_LOCAL_ORIGIN = String(process.env.BUNDLE_LOCAL_ORIGIN || 'http://127.0.0.1:18098').replace(/\/+$/, '');
@@ -235,28 +231,32 @@ function bundleFetchUrl(value) {
 // 拉包：本机有解密服务（作者飞牛，https 域名被家庭网络拦）先走本地端口，
 // 连不上再走公网 https——别人部署没有本地服务，自动落到域名地址。
 async function bundleFetch(value, opts = {}, timeoutMs = 30000) {
+  const token = bundleUrls().token;
+  const headers = { ...(opts.headers || {}), ...(token ? { authorization: 'Bearer ' + token } : {}) };
+  const reqOpts = { ...opts, headers };
   const local = bundleFetchUrl(value);
   if (local && local !== value) {
-    try { const r = await fetch(local, { ...opts, signal: AbortSignal.timeout(Math.min(timeoutMs, 8000)) }); if (r.ok) return r; } catch { /* fall through to public */ }
+    try { const r = await fetch(local, { ...reqOpts, signal: AbortSignal.timeout(Math.min(timeoutMs, 8000)) }); if (r.ok || r.status === 401 || r.status === 403) return r; } catch { /* fall through to public */ }
   }
   let lastErr;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    try { const r = await fetch(value, { ...opts, signal: AbortSignal.timeout(timeoutMs) }); if (r.ok || attempt === 3) return r; } catch (e) { lastErr = e; if (attempt === 3) throw e; }
+    try { const r = await fetch(value, { ...reqOpts, signal: AbortSignal.timeout(timeoutMs) }); if (r.ok || r.status === 401 || r.status === 403 || attempt === 3) return r; } catch (e) { lastErr = e; if (attempt === 3) throw e; }
     await new Promise(r => setTimeout(r, 3000 * attempt));
   }
   throw lastErr;
 }
-// 生效地址：用户填的优先，留空用内置默认
+// 生效地址/授权码：面板填的优先，留空用环境变量/默认文件
 function bundleUrls() {
   const b = bundleCfg(), d = bundleDefaults();
-  return { md5Url: b.md5Url || d.md5Url, encUrl: b.encUrl || d.encUrl, decryptUrl: b.decryptUrl || d.decryptUrl, defaults: d };
+  return { md5Url: b.md5Url || d.md5Url, encUrl: b.encUrl || d.encUrl, decryptUrl: b.decryptUrl || d.decryptUrl, token: b.token || d.token, defaults: d };
 }
 function bundleStatus() {
   const b = bundleCfg(), u = bundleUrls();
   const loaded = [...bundleModuleIds].filter(id => modules[id]).map(id => ({ id, title: modules[id].metadata.title, version: modules[id].metadata.version }));
   return { md5Url: bundleDisplayUrl(u.md5Url), encUrl: bundleDisplayUrl(u.encUrl), decryptUrl: bundleDisplayUrl(u.decryptUrl),
     defaults: { md5Url: bundleDisplayUrl(u.defaults.md5Url), encUrl: bundleDisplayUrl(u.defaults.encUrl), decryptUrl: bundleDisplayUrl(u.defaults.decryptUrl) },
-    usingDefault: !(b.md5Url || b.encUrl || b.decryptUrl),
+    tokenSet: !!u.token, tokenFromDefault: !b.token && !!u.defaults.token,
+    usingDefault: !(b.md5Url || b.encUrl || b.decryptUrl || b.token),
     version: b.state.version || null, md5: b.state.md5 || null, updatedAt: b.state.updatedAt || null,
     lastCheckAt: b.state.lastCheckAt || null, lastError: b.state.lastError || null, checking: bundleChecking,
     configured: !!(u.md5Url && u.decryptUrl),
@@ -269,21 +269,21 @@ async function checkBundleUpdate() {
   bundleChecking = true; b.state.lastCheckAt = Date.now();
   try {
     const mr = await bundleFetch(u.md5Url, {}, 30000);
-    if (!mr.ok) throw new Error('拉包 md5 失败 HTTP ' + mr.status);
+    if (!mr.ok) throw new Error(mr.status === 401 ? '授权码不对或没填（HTTP 401），在「媒体库 → 模块包」高级配置里填授权码' : '拉包 md5 失败 HTTP ' + mr.status);
     const remoteMd5 = (await mr.text()).trim().split(/\s+/)[0].toLowerCase();
     if (!/^[a-f0-9]{32}$/.test(remoteMd5)) throw new Error('远端 md5 格式异常');
     // 重启后内存无模块，必须重新拉包加载
     if (remoteMd5 === b.state.md5 && bundleModuleIds.size) { saveConfig(); return { upToDate: true, md5: remoteMd5 }; }
     if (u.encUrl) {
       const er = await bundleFetch(u.encUrl, {}, 60000);
-      if (!er.ok) throw new Error('下载加密包失败 HTTP ' + er.status);
+      if (!er.ok) throw new Error(er.status === 401 ? '授权码不对或没填（HTTP 401）' : '下载加密包失败 HTTP ' + er.status);
       const enc = Buffer.from(await er.arrayBuffer());
       if (crypto.createHash('md5').update(enc).digest('hex') !== remoteMd5) throw new Error('加密包 md5 校验不一致');
     }
     const dr = await bundleFetch(u.decryptUrl.replace(/\/+$/, '') + '/decrypt', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ md5: remoteMd5 }) }, 60000);
-    if (!dr.ok) throw new Error('解密服务返回 HTTP ' + dr.status);
+    if (!dr.ok) throw new Error(dr.status === 401 ? '授权码不对或没填（HTTP 401）' : '解密服务返回 HTTP ' + dr.status);
     const bundle = await dr.json();
     if (!bundle || !Array.isArray(bundle.modules) || !bundle.modules.length) throw new Error('解密结果格式异常（无 modules）');
     // 先全部在内存沙箱加载验证（源码不落盘），全过才切换，失败保留旧版
@@ -4092,8 +4092,13 @@ async function panelApi(req, res, url, pathname) {
       if (body[k] !== undefined) {
         const v = String(body[k] || '').trim();
         if (v && !/^https?:\/\//.test(v)) return sendJson(res, 400, { error: k + ' 填 http(s):// 开头的地址' });
-        b[k] = (v === defaults[k] || v === bundleDisplayUrl(defaults[k])) ? '' : v; // 与内置默认相同/留空 = 用内置默认
+        b[k] = (v === defaults[k] || v === bundleDisplayUrl(defaults[k])) ? '' : v; // 与默认相同/留空 = 用环境变量/默认文件
       }
+    }
+    if (body.clearToken) b.token = '';
+    else if (body.token !== undefined && String(body.token).trim()) {
+      const t = String(body.token).trim();
+      b.token = t === defaults.token ? '' : t; // 与默认相同 = 用默认；留空 = 不改已保存的授权码
     }
     saveConfig();
     const r = body.check ? await checkBundleUpdate() : { saved: true };
@@ -4605,7 +4610,7 @@ async function render(){
     const bdMods=bd.modules||[];
     const bdTime=bd.lastCheckAt?(()=>{const d=new Date(bd.lastCheckAt);return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')})():'未检查';
     h+='<div class="card"><h3><span class="bar"></span>模块包</h3><p class="hint">'
-      +(bdMods.length?bdMods.length+' 个模块的加密包，安装即用、自动更新，更新失败保留旧版。':'作者模块的加密包，安装即用、自动更新，更新失败保留旧版。在下方「高级」里填包地址接入，服务端只在内存运行，明文不落盘。')
+      +(bdMods.length?bdMods.length+' 个模块的加密包，安装即用、自动更新，更新失败保留旧版。':'作者模块的加密包，自动更新，更新失败保留旧版。在下方「高级」里填包地址和授权码接入，服务端只在内存运行，明文不落盘。')
       +'</p>'
       +'<div class="bdrow"><div class="lab">模块包版本</div><div class="val">'+esc(bd.version||'未接入')+'</div></div>'
       +'<div class="bdrow"><div class="lab">包 md5</div><div class="val mono">'+esc(bd.md5||'—')+'</div></div>'
@@ -4613,10 +4618,12 @@ async function render(){
       +'<div class="bdrow"><div class="lab">上次检查</div><div class="val">'+esc(bdTime)+'</div></div>'
       +(bd.lastError?'<p style="color:var(--bad);font-size:13px;margin:12px 0 0">上次更新失败，保留旧版：'+esc(bd.lastError)+'</p>':'')
       +'<button class="bdcheck" id="bdcheckbtn" onclick="checkBundle()"'+(bd.checking?' disabled':'')+'>'+(bd.checking?'检查中…':'检查模块包更新')+'</button>'
-      +'<details class="bdadv"'+(bd.configured?'':' open')+'><summary>高级：包地址配置（留空恢复内置默认）</summary>'
+      +'<details class="bdadv"'+(bd.configured?'':' open')+'><summary>高级：包地址与授权码配置</summary>'
       +'<label class="fl">bundle.md5 地址</label><input id="bdmd5" type="text" value="'+esc(bd.md5Url||'')+'" placeholder="https://…/bundle.md5">'
       +'<label class="fl">bundle.enc 地址</label><input id="bdenc" type="text" value="'+esc(bd.encUrl||'')+'" placeholder="https://…/bundle.enc">'
       +'<label class="fl">解密服务地址</label><input id="bddec" type="text" value="'+esc(bd.decryptUrl||'')+'" placeholder="https://…（POST /decrypt）">'
+      +'<label class="fl">授权码</label><input id="bdtoken" type="password" autocomplete="off" placeholder="'+(bd.tokenSet?'已设置，留空不改':'填作者给的授权码')+'">'
+      +'<p class="hint" style="margin:6px 0 0">授权码保存后不回显；地址留空则用环境变量或 data/bundle-defaults.json 里的默认。</p>'
       +'<button class="act" onclick="saveBundle()">保存配置</button></details></div>';
   }
   if(tab==='users'){
@@ -4724,8 +4731,8 @@ async function delCombo(id){if(!confirm('删除这个组合库？'))return;await
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
 async function cacheRefresh(){await api('/api/panel/cache/refresh','POST',{});alert('已开始刷新全部库');render()}
 async function setPreload(enabled){await api('/api/panel/preload','POST',{enabled});render()}
-async function saveBundle(){try{const r=await api('/api/panel/bundle','POST',{md5Url:document.getElementById('bdmd5').value.trim(),encUrl:document.getElementById('bdenc').value.trim(),decryptUrl:document.getElementById('bddec').value.trim()},30000);alert(r.error?'保存失败：'+r.error:'已保存配置');render()}catch(e){alert('保存失败：'+e.message)}}
-async function checkBundle(){const btn=document.getElementById('bdcheckbtn');if(btn){btn.disabled=true;btn.textContent='检查中…'}try{const r=await api('/api/panel/bundle','POST',{check:true},90000);alert(r.error?'模块包更新失败，保留旧版：'+r.error:r.skipped==='not-configured'?'还没填包地址，在「高级」里填 bundle.md5 和解密服务地址':r.skipped==='checking'?'正在检查中':r.upToDate?'已是最新版本':'模块包已更新到 '+(r.version||'新版'))}catch(e){alert('检查失败：'+e.message)}render()}
+async function saveBundle(){try{const r=await api('/api/panel/bundle','POST',{md5Url:document.getElementById('bdmd5').value.trim(),encUrl:document.getElementById('bdenc').value.trim(),decryptUrl:document.getElementById('bddec').value.trim(),token:document.getElementById('bdtoken').value.trim()},30000);alert(r.error?'保存失败：'+r.error:'已保存配置');render()}catch(e){alert('保存失败：'+e.message)}}
+async function checkBundle(){const btn=document.getElementById('bdcheckbtn');if(btn){btn.disabled=true;btn.textContent='检查中…'}try{const r=await api('/api/panel/bundle','POST',{check:true},90000);alert(r.error?'模块包更新失败，保留旧版：'+r.error:r.skipped==='not-configured'?'还没填包地址，在「高级」里填 bundle.md5、解密服务地址和授权码':r.skipped==='checking'?'正在检查中':r.upToDate?'已是最新版本':'模块包已更新到 '+(r.version||'新版'))}catch(e){alert('检查失败：'+e.message)}render()}
 async function checkModuleUpdate(){const r=await api('/api/panel/modules/check-update','POST',{});alert(r.error?'检查失败：'+r.error:'检查完成');render()}
 async function loadImportFile(){const f=document.getElementById('impfile').files[0];if(!f)return;document.getElementById('impname').value=f.name;document.getElementById('impsrc').value=await f.text()}
 async function importModule(){const btn=event&&event.target;if(btn){btn.disabled=true;btn.textContent='导入并检测中…'}try{const r=await api('/api/panel/module/import','POST',{filename:document.getElementById('impname').value,source:document.getElementById('impsrc').value},240000);alert(r.error?'导入失败：'+r.error:'已导入 '+r.title+(r.health?'\\n检测结果：'+r.health.summary:''))}catch(e){alert('导入失败：'+e.message)}render()}

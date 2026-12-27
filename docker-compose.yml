@@ -7,6 +7,11 @@ services:
       - "8097:8097"
     environment:
       TZ: Asia/Shanghai
+      # 模块包（可选，也可在面板「媒体库 → 模块包」里填）：
+      # BUNDLE_MD5_URL: "https://…/bundle.md5"
+      # BUNDLE_ENC_URL: "https://…/bundle.enc"
+      # BUNDLE_DECRYPT_URL: "https://…"
+      # BUNDLE_TOKEN: "作者给的授权码"
       # PANEL_PASSWORD: "改成你自己的面板密码"
     volumes:
       - ./:/app
