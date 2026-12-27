@@ -1,5 +1,5 @@
 {
-  "version": "0.7.0",
-  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.0/rexemby-v0.7.0.tgz",
-  "notes": "Audiobookshelf 继续收听修复：无进度不报错，有进度正常显示。"
+  "version": "0.7.1",
+  "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.1/rexemby-v0.7.1.tgz",
+  "notes": "有声书多库拆分：每个平台一排，继续收听接口修复，分类排。"
 }

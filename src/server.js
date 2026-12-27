@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.7.1';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 const { RexModule } = require('./runtime');
@@ -1023,9 +1023,9 @@ const server = http.createServer(async (req, res) => {
       return res.end(panelHtml());
     }
     if (pathname === '/api/module-kv') return moduleKv(req, res, url);
-    if (pathname.startsWith('/api/panel/')) return panelApi(req, res, url, pathname);
-    if (pathname.startsWith('/rest/')) return subsonicApi(req, res, url, pathname);
-    if (pathname === '/login' || pathname === '/logout' || pathname === '/status' || pathname === '/ping' || (pathname.startsWith('/api/') && !pathname.startsWith('/api/panel/'))) return absApi(req, res, url, pathname);
+    if (pathname.startsWith('/api/panel/')) return await panelApi(req, res, url, pathname);
+    if (pathname.startsWith('/rest/')) return await subsonicApi(req, res, url, pathname);
+    if (pathname === '/login' || pathname === '/logout' || pathname === '/status' || pathname === '/ping' || (pathname.startsWith('/api/') && !pathname.startsWith('/api/panel/'))) return await absApi(req, res, url, pathname);
 
     if (pathname === '/System/Info/Public') {
       return sendJson(res, 200, { Id: SERVER_ID, ServerName: 'RexEmby', Version: APP_VERSION, ProductName: 'RexEmby', OperatingSystem: 'Linux', LocalAddress: serverUrl });
@@ -1899,6 +1899,13 @@ const ABS_LIBS = [
   { id: 'abs-podcast', name: '播客', mediaType: 'podcast', libId: 'lib-podcast' },
 ];
 function absLibs() {
+  // Rex ABS 首页按库排排（自定义 shelf 不渲染）：每个平台拆独立库，首页一排一个平台
+  const perModule = [];
+  const audioLib = allLibraries().find(l => l.id === 'lib-audiobook');
+  for (const mid of audioLib?.moduleIds || []) {
+    if (!enabledModule(mid)) continue;
+    perModule.push({ id: 'abs-mod-' + mid.replace(/[^A-Za-z0-9]+/g, '-'), name: clean((modules[mid]?.metadata?.title || mid).replace(/^xn·/, '')), mediaType: 'book', libId: 'lib-audiobook', moduleId: mid });
+  }
   const extra = [];
   for (const c of config.comboLibraries || []) {
     if (comboCollectionType(c.entries || []) === 'audiobooks') extra.push({ id: 'abs-' + c.id, name: c.name, mediaType: 'book', libId: c.id });
@@ -1907,7 +1914,7 @@ function absLibs() {
     const ct = modules[id]?.metadata?.contentType;
     if (ct === 'audiobook' || ct === 'podcast') extra.push({ id: 'abs-lib-custom-' + id, name: modules[id].metadata.title || id, mediaType: ct === 'podcast' ? 'podcast' : 'book', libId: 'lib-custom-' + id });
   }
-  return [...ABS_LIBS, ...extra];
+  return [ABS_LIBS[0], ...perModule, ABS_LIBS[1], ...extra];
 }
 const absSessions = new Map();
 function absAuth(req, url) {
@@ -1968,9 +1975,11 @@ function absAuthor(raw) {
 async function absCollect(absLib, maxEntries = 6) {
   return cached(`abs-collect:${absLib.id}`, 5 * 60 * 1000, async () => {
     const lib = allLibraries().find(l => l.id === absLib.libId);
-    const all = libraryRootItems(lib, '');
+    const all = libraryRootItems(lib, '').filter(e => (!absLib.moduleId || registry[e.Id]?.moduleId === absLib.moduleId) && !/登录|我的订阅/.test(e.Name));
     const perModule = {};
-    const entries = lib.comboEntries ? all : all.filter(e => { const mid = registry[e.Id]?.moduleId; perModule[mid] = (perModule[mid] || 0) + 1; return perModule[mid] <= 2; });
+    // 单平台库多取几个分类入口（分类排/书单更全）；总库每模块前 2 入口防慢
+    const perModLimit = absLib.moduleId ? 6 : 2;
+    const entries = lib.comboEntries ? all : all.filter(e => { const mid = registry[e.Id]?.moduleId; perModule[mid] = (perModule[mid] || 0) + 1; return perModule[mid] <= perModLimit; });
     // 各入口并行拉取（原串行 12 个入口冷启动要十几秒，personalized 超时整行报错）
     const perEntry = await Promise.all(entries.map(async e => {
       const entryRec = registry[e.Id];
@@ -2016,8 +2025,8 @@ function absGenresOf(rec) {
 function absFilterData(absLib) {
   const lib = allLibraries().find(l => l.id === absLib.libId);
   const genres = new Set();
-  for (const e of libraryRootItems(lib, '')) genres.add(e.Name);
-  for (const mid of lib.moduleIds) { const t = modules[mid]?.metadata?.title; if (t) genres.add(clean(t.replace(/^xn·/, ''))); }
+  for (const e of libraryRootItems(lib, '')) { if (absLib.moduleId && registry[e.Id]?.moduleId !== absLib.moduleId) continue; genres.add(e.Name); }
+  for (const mid of lib.moduleIds) { if (absLib.moduleId && mid !== absLib.moduleId) continue; const t = modules[mid]?.metadata?.title; if (t) genres.add(clean(t.replace(/^xn·/, ''))); }
   return { authors: [], genres: [...genres], tags: [], series: [], narrators: [], languages: [], publishers: [], publishedDecades: [] };
 }
 function absMetadata(rec, absLib) {
@@ -2199,13 +2208,14 @@ async function absApi(req, res, url, pathname) {
     const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const shelfType = absLib.mediaType;
+    const shelfLimit = Math.min(30, Math.max(1, Number(q.get('limit') || 10) || 10));
     const shelves = [];
     // 继续收听 shelf 恒返回（无进度 entities 为空）：省略该 shelf 时 Rex 首页该行报「暂时无法加载」
     const continueEntities = absProgressEntries()
       .filter(([id, { prog, snapshot }]) => {
         if (prog.isFinished) return false;
         if (!registry[id] && snapshot) { registry[id] = { id, ...snapshot }; saveRegistry(); }
-        return registry[id]?.libraryId === absLib.libId;
+        return registry[id]?.libraryId === absLib.libId && (!absLib.moduleId || registry[id]?.moduleId === absLib.moduleId);
       })
       .sort((a, b) => (b[1].prog.lastUpdate || 0) - (a[1].prog.lastUpdate || 0))
       .slice(0, 20)
@@ -2221,13 +2231,28 @@ async function absApi(req, res, url, pathname) {
       const modRecs = recs.filter(r => r.moduleId === mid);
       if (!modRecs.length) continue;
       const name = clean((modules[mid]?.metadata?.title || mid).replace(/^xn·/, ''));
-      const entities = modRecs.slice(0, 20).map(r => absItem(r, absLib, user.id, false, null));
+      const entities = modRecs.slice(0, shelfLimit).map(r => absItem(r, absLib, user.id, false, null));
       shelves.push({ id: 'module-' + mid, label: name, labelStringKey: null, type: shelfType, entities, total: modRecs.length });
     }
-    const entities = recs.slice(0, 20).map(r => absItem(r, absLib, user.id, false, null));
+    // 单平台库：按分类入口拆排（都市/玄幻…），分类即排
+    if (absLib.moduleId) {
+      const byEntry = new Map();
+      for (const r of recs) {
+        const parent = registry[r.parentId];
+        const label = clean(parent?.raw?.title || '').replace(/^[^·]+·\s*/, '');
+        if (!label) continue;
+        if (!byEntry.has(label)) byEntry.set(label, []);
+        byEntry.get(label).push(r);
+      }
+      for (const [label, entryRecs] of byEntry) {
+        if (entryRecs.length < 3) continue;
+        shelves.push({ id: 'genre-' + sha(absLib.moduleId + '|' + label).slice(0, 12), label, labelStringKey: null, type: shelfType, entities: entryRecs.slice(0, shelfLimit).map(r => absItem(r, absLib, user.id, false, null)), total: entryRecs.length });
+      }
+    }
+    const entities = recs.slice(0, shelfLimit).map(r => absItem(r, absLib, user.id, false, null));
     if (entities.length) {
-      shelves.push({ id: 'recently-added', label: '最近添加', labelStringKey: 'LabelRecentlyAdded', type: shelfType, entities, total: entities.length });
-      shelves.push({ id: 'discover', label: '发现', labelStringKey: 'LabelDiscover', type: shelfType, entities: shuffle(entities).slice(0, 10), total: Math.min(10, entities.length) });
+      shelves.push({ id: 'recently-added', label: '最近添加', labelStringKey: 'LabelRecentlyAdded', type: shelfType, entities, total: recs.length });
+      shelves.push({ id: 'discover', label: '发现', labelStringKey: 'LabelDiscover', type: shelfType, entities: shuffle(recs).slice(0, shelfLimit).map(r => absItem(r, absLib, user.id, false, null)), total: recs.length });
     }
     return sendJson(res, 200, shelves);
   }
@@ -2320,6 +2345,24 @@ async function absApi(req, res, url, pathname) {
     for (const s of list) if (s?.libraryItemId) absSaveProgress(user.id, s.libraryItemId, s.episodeId, s);
     return sendJson(res, 200, { ok: true });
   }
+  if (pathname === '/api/me/items-in-progress' && req.method === 'GET') {
+    // Rex「继续收听」排拉这个接口（此前 404 整排报暂时无法加载）
+    const limit = Math.min(50, Math.max(1, Number(q.get('limit') || 25) || 25));
+    const libraryItems = absProgressEntries()
+      .filter(([id, { prog, snapshot }]) => {
+        if (prog.isFinished || !(prog.currentTime > 0)) return false;
+        if (!registry[id] && snapshot) { registry[id] = { id, ...snapshot }; saveRegistry(); }
+        return !!registry[id];
+      })
+      .sort((a, b) => (b[1].prog.lastUpdate || 0) - (a[1].prog.lastUpdate || 0))
+      .slice(0, limit)
+      .map(([id, { prog }]) => {
+        const rec = registry[id];
+        const lib = absLibs().find(l => l.libId === rec.libraryId && (!l.moduleId || l.moduleId === rec.moduleId)) || ABS_LIBS[0];
+        return { ...absItem(rec, lib, user.id, false, null), progressLastUpdate: prog.lastUpdate || Date.now() };
+      });
+    return sendJson(res, 200, { libraryItems });
+  }
   if (pathname === '/api/me/progress' && req.method === 'GET') {
     return sendJson(res, 200, absProgressEntries().map(([itemId, { prog }]) => ({ id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: prog.episodeId || null, duration: prog.duration || 0, progress: prog.progress || 0, currentTime: prog.currentTime || 0, isFinished: !!prog.isFinished, hideFromContinueListening: false, lastUpdate: prog.lastUpdate || Date.now(), startedAt: prog.startedAt || Date.now(), finishedAt: null })));
   }
@@ -2335,7 +2378,8 @@ async function absApi(req, res, url, pathname) {
     const p = absSaveProgress(user.id, itemId, episodeId, body);
     return sendJson(res, 200, { id: 'prog-' + itemId, userId: user.id, libraryItemId: itemId, episodeId: p.episodeId, duration: p.duration, progress: p.progress, currentTime: p.currentTime, isFinished: p.isFinished, hideFromContinueListening: false, lastUpdate: p.lastUpdate, startedAt: p.startedAt, finishedAt: null });
   }
-  return sendJson(res, 404, 'not implemented: ' + pathname);
+  console.log('[abs-unknown]', req.method, pathname);
+  return sendJson(res, 200, {});
 }
 
 // ---------- 面板 ----------
@@ -3596,4 +3640,7 @@ render();
 </script></body></html>`;
 }
 
-server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.(); });
+server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.();
+  // ABS 书单后台预热：冷启动首进 personalized 不等各平台入口现拉（超时整排报错）
+  setTimeout(async () => { for (const l of absLibs()) { try { await absCollect(l); } catch { /* ignore */ } } }, 5000).unref?.();
+});
