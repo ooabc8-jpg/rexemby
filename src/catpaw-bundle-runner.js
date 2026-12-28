@@ -7,9 +7,11 @@
 //     绝不把未鉴权的猫源端口暴露到局域网 / 公网；
 //   - stdin/stdout/stderr 不继承主进程；IPC 只上报 listening / fatal，父进程通过 127.0.0.1 HTTP 调接口；
 //   - 父进程退出（IPC disconnect）或收到 stop / SIGTERM / SIGINT 时调用整包 stop() 并退出，不留孤儿进程。
+const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
+const Module = require('node:module');
 
 // 把任意 server.listen(...) 调用归一化成只绑定 127.0.0.1 的 options 形式
 function normalizeListenArgs(args) {
@@ -106,7 +108,23 @@ function main() {
     process.env.DEV_HTTP_PORT = process.env.DEV_HTTP_PORT || '0';
     process.env.CATPAW_CUSTOM_SPIDER_DIR = process.env.CATPAW_CUSTOM_SPIDER_DIR || path.join(bundleDir, 'custom-spiders');
     let mod;
-    try { mod = require(path.join(bundleDir, 'index.js')); }
+    const indexPath = path.join(bundleDir, 'index.js');
+    try {
+      // CatPawOpen 默认没有传 Fastify pluginTimeout，Avvio 默认 10 秒。
+      // 在 H618 等低算力 ARM 设备上加载 59+ 个插件需要 ~10-15 秒，会触发 FST_ERR_PLUGIN_TIMEOUT。
+      // 仅在内存编译时注入 pluginTimeout:120000，不改动磁盘上的 index.js（保留 MD5 完整性）。
+      const raw = fs.readFileSync(indexPath, 'utf8');
+      if (raw.includes('serverFactory:catServerFactory,') && !raw.includes('pluginTimeout:')) {
+        const patched = raw.replace('serverFactory:catServerFactory,', 'pluginTimeout:120000,serverFactory:catServerFactory,');
+        const m = new Module(indexPath, module);
+        m.filename = indexPath;
+        m.paths = Module._nodeModulePaths(path.dirname(indexPath));
+        m._compile(patched, indexPath);
+        mod = m.exports;
+      } else {
+        mod = require(indexPath);
+      }
+    }
     catch (e) {
       send({ type: 'fatal', error: '加载整包失败：' + String((e && e.message) || e).slice(0, 300) });
       setTimeout(() => process.exit(1), 50);
