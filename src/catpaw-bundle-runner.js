@@ -114,7 +114,7 @@ function main() {
       // 在 H618 等低算力 ARM 设备上加载 59+ 个插件需要 ~10-15 秒，会触发 FST_ERR_PLUGIN_TIMEOUT。
       // 仅在内存编译时注入 pluginTimeout:120000，不改动磁盘上的 index.js（保留 MD5 完整性）。
       const raw = fs.readFileSync(indexPath, 'utf8');
-      if (raw.includes('serverFactory:catServerFactory,') && !raw.includes('pluginTimeout:')) {
+      if (raw.includes('serverFactory:catServerFactory,')) {
         const patched = raw.replace('serverFactory:catServerFactory,', 'pluginTimeout:120000,serverFactory:catServerFactory,');
         const m = new Module(indexPath, module);
         m.filename = indexPath;
