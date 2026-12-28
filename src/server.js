@@ -21,6 +21,63 @@ const updater = require('./updater');
 const { panelHtml } = require('./panel');
 const { isHashed, hashPassword, verifyPassword } = require('./auth');
 
+// ---------- 播放账号内容分类权限（music / audiobook / video）与备注 ----------
+// 老账号没有 scopes 字段时默认三类全开，升级不掉权限。
+const SCOPE_KEYS = ['music', 'audiobook', 'video'];
+const SCOPE_DEFAULT = { music: true, audiobook: true, video: true };
+function normalizeNote(v) {
+  return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 60);
+}
+function normalizeScopes(v, base) {
+  const out = { ...SCOPE_DEFAULT };
+  if (base && typeof base === 'object') for (const k of SCOPE_KEYS) if (typeof base[k] === 'boolean') out[k] = base[k];
+  if (v && typeof v === 'object') for (const k of SCOPE_KEYS) if (typeof v[k] === 'boolean') out[k] = v[k];
+  return out;
+}
+function scopesValid(s) { return SCOPE_KEYS.some(k => s && s[k] !== false); }
+function ensureUserDefaults(u) {
+  if (!u) return u;
+  u.note = normalizeNote(u.note);
+  u.scopes = normalizeScopes(u.scopes, SCOPE_DEFAULT);
+  return u;
+}
+function scopeAllows(user, key) {
+  if (!user || !user.scopes) return true;
+  return user.scopes[key] !== false;
+}
+function libraryScopeOf(lib) {
+  if (!lib) return 'music';
+  const id = String(lib.id || '');
+  if (lib.catpaw || lib.kind === 'catpaw' || lib.collectionType === 'movies' || lib.collectionType === 'tvshows' ||
+      lib.mediaType === 'movies' || lib.mediaType === 'tvshows' || id.startsWith('lib-cat-') || id.startsWith('lib-catb-')) return 'video';
+  if (lib.collectionType === 'audiobooks' || id === 'lib-audiobook' || id === 'lib-podcast') return 'audiobook';
+  if (Array.isArray(lib.moduleIds) && lib.moduleIds.length) {
+    const cts = lib.moduleIds.map(mid => modules[mid]?.metadata?.contentType || '').filter(Boolean);
+    if (cts.length && cts.every(ct => ct === 'audiobook' || ct === 'podcast')) return 'audiobook';
+  }
+  return 'music';
+}
+function userAllowsLibrary(user, lib) {
+  if (!user || !user.scopes || !lib) return true;
+  return user.scopes[libraryScopeOf(lib)] !== false;
+}
+function itemScopeOf(rec) {
+  if (!rec) return '';
+  const lib = allLibraries().find(l => l.id === rec.libraryId);
+  if (lib) return libraryScopeOf(lib);
+  if (rec.catpaw || rec.kind === 'vod' || rec.kind === 'class' || rec.kind === 'season' || rec.kind === 'ep') return 'video';
+  if (rec.moduleId) {
+    const ct = modules[rec.moduleId]?.metadata?.contentType;
+    if (ct === 'audiobook' || ct === 'podcast') return 'audiobook';
+  }
+  return 'music';
+}
+function userAllowsRecord(user, rec) {
+  if (!user || !user.scopes || !rec) return true;
+  const scope = itemScopeOf(rec);
+  return scope ? user.scopes[scope] !== false : true;
+}
+
 const ROOT = path.join(__dirname, '..');
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
 const PORT = Number(process.env.PORT || 8097);
@@ -88,7 +145,10 @@ if (process.env.PANEL_PASSWORD) {
 }
 const verifyPanelPassword = pw => verifyPassword(String(pw ?? '').trim(), panelPasswordHash);
 // 播放账号密码同样只存哈希，旧明文自动迁移
-for (const u of config.users || []) if (u.password && !isHashed(u.password)) u.password = hashPassword(u.password);
+for (const u of config.users || []) {
+  if (u.password && !isHashed(u.password)) u.password = hashPassword(u.password);
+  ensureUserDefaults(u);
+}
 function hasDefaultAdmin() {
   const admin = (config.users || []).find(u => u.name === 'admin');
   return !!admin && verifyPassword('admin', admin.password);
@@ -1464,7 +1524,7 @@ async function streamResource(req, res, rec) {
   return res.end();
 }
 
-function resumeItems(userId, serverUrl, token, parentId) {
+function resumeItems(userId, serverUrl, token, parentId, reqUser) {
   const ids = new Set();
   for (const perUser of Object.values(userData)) for (const id of Object.keys(perUser || {})) ids.add(id);
   const out = [];
@@ -1472,13 +1532,15 @@ function resumeItems(userId, serverUrl, token, parentId) {
     const rec = registry[itemId];
     if (!rec || rec.entryId) continue;
     if (parentId && rec.libraryId !== parentId) continue;
+    if (!userAllowsRecord(reqUser, rec)) continue;
     const r = latestResume(itemId);
     if (r?.seconds > 0) out.push({ rec, at: r.updatedAt || 0 });
   }
   return out.sort((a, b) => b.at - a.at).map(x => toEmbyItem(x.rec, userId, serverUrl, token));
 }
-function latestItems(userId, serverUrl, token, parentId, limit) {
-  const libs = parentId ? allLibraries().filter(l => l.id === parentId) : allLibraries();
+function latestItems(userId, serverUrl, token, parentId, limit, reqUser) {
+  const allowed = allLibraries().filter(l => userAllowsLibrary(reqUser, l));
+  const libs = parentId ? allowed.filter(l => l.id === parentId) : allowed;
   const recent = Object.values(registry)
     .filter(r => r.at && !r.entryId && libs.some(l => l.id === r.libraryId))
     .sort((a, b) => b.at - a.at).slice(0, limit)
@@ -1919,7 +1981,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/System/Info') return sendJson(res, 200, { Id: SERVER_ID, ServerName: 'RexEmby', Version: APP_VERSION, ProductName: 'RexEmby', OperatingSystem: 'Linux', LocalAddress: serverUrl, HasPendingRestart: false });
     if ((m = pathname.match(/^\/Users\/([^/]+)$/))) return sendJson(res, 200, publicUser(user));
     if ((m = pathname.match(/^\/Users\/[^/]+\/Views$/)) || pathname === '/Library/MediaFolders' || pathname === '/Library/VirtualFolders') {
-      const items = await Promise.all(allLibraries().map(async lib => {
+      const items = await Promise.all(allLibraries().filter(l => userAllowsLibrary(user, l)).map(async lib => {
         const icon = moduleIcon(lib.moduleIds[0]);
         const childCount = lib.catpaw ? (await catHomeClasses(lib.catpawKey)).length : libraryRootItems(lib, user.id).length;
         registry[lib.id] = { id: lib.id, libraryId: lib.id, raw: { title: lib.name, coverUrl: icon } };
@@ -1936,13 +1998,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (/^(?:\/Users\/[^/]+)?\/Items\/Resume$/.test(pathname)) {
-      const items = resumeItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '');
+      const items = resumeItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '', user);
       const limit = Number(url.searchParams.get('Limit') || 50);
       return sendJson(res, 200, { Items: items.slice(0, limit), TotalRecordCount: items.length });
     }
     if (/^(?:\/Users\/[^/]+)?\/Items\/Latest$/.test(pathname)) {
       const limit = Number(url.searchParams.get('Limit') || 20);
-      const items = latestItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '', limit);
+      const items = latestItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '', limit, user);
       return sendJson(res, 200, items);
     }
     if (pathname === '/Shows/NextUp' || /^\/Users\/[^/]+\/Items\/NextUp$/.test(pathname)) {
@@ -1950,7 +2012,7 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = pathname.match(/^\/Playlists\/([^/]+)\/Items$/))) {
       const rec = registry[m[1]];
-      if (!rec) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
+      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
       const items = rec.entryId ? await entryItems(rec, user.id, serverUrl, token) : await detailItems(rec, user.id, serverUrl, token);
       return sendJson(res, 200, { Items: items, TotalRecordCount: items.length });
     }
@@ -1962,15 +2024,26 @@ const server = http.createServer(async (req, res) => {
       const start = Number(url.searchParams.get('StartIndex') || 0);
       const limit = Number(url.searchParams.get('Limit') || 200);
       let items = [];
-      const lib = allLibraries().find(l => l.id === parentId);
+      const libReq = allLibraries().find(l => l.id === parentId);
+      const lib = libReq && userAllowsLibrary(user, libReq) ? libReq : null;
+      if (libReq && !lib) return sendJson(res, 200, { Items: [], TotalRecordCount: 0, StartIndex: 0 });
       const ids = (url.searchParams.get('Ids') || '').split(',').filter(Boolean);
       if (ids.length) {
-        items = ids.map(id => registry[id] ? toEmbyItem(registry[id], user.id, serverUrl, token) : (catpaw.getItem(id) ? catItemToEmby(catpaw.getItem(id), user.id, serverUrl, token) : null)).filter(Boolean);
+        for (const id of ids) {
+          const recI = registry[id] || catpaw.getItem(id);
+          if (!recI || !userAllowsRecord(user, recI)) continue;
+          items.push(registry[id] ? toEmbyItem(registry[id], user.id, serverUrl, token) : catItemToEmby(recI, user.id, serverUrl, token));
+        }
+        items = items.filter(Boolean);
         return sendJson(res, 200, { Items: items, TotalRecordCount: items.length, StartIndex: 0 });
+      }
+      if (parentId && ((registry[parentId] && !userAllowsRecord(user, registry[parentId])) ||
+          ((catpaw.getItem(parentId) || parentId.startsWith('lib-cat-') || parentId.startsWith('lib-catb-')) && !scopeAllows(user, 'video')))) {
+        return sendJson(res, 200, { Items: [], TotalRecordCount: 0, StartIndex: 0 });
       }
       let catPaged = false, catTotal = 0, catBranch = false;
       if (searchTerm) {
-        const libs = lib ? [lib] : allLibraries();
+        const libs = lib ? [lib] : allLibraries().filter(l => userAllowsLibrary(user, l));
         const catLibs = libs.filter(l => l.catpaw);
         const otherLibs = libs.filter(l => !l.catpaw);
         // 猫源 / 视频结果优先（整包可能带几十个站：限并发 6 同时跑，避免串行卡几分钟）；
@@ -2011,7 +2084,7 @@ const server = http.createServer(async (req, res) => {
       } else if (parentId.startsWith('lib-cat-') || parentId.startsWith('lib-catb-')) {
         catBranch = true; // 猫源已停用/删除，旧库 id 返回空
       } else if (!parentId) {
-        items = allLibraries().map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ImageTags: {}, UserData: {} }));
+        items = allLibraries().filter(l => userAllowsLibrary(user, l)).map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ImageTags: {}, UserData: {} }));
       }
       if (includeTypes.length && !searchTerm && !catBranch) items = items.filter(i => includeTypes.includes(i.Type) || i.Type === 'CollectionFolder');
       if (url.searchParams.get('Filters')?.includes('IsFavorite')) items = items.filter(i => i.UserData?.IsFavorite);
@@ -2022,20 +2095,22 @@ const server = http.createServer(async (req, res) => {
     if ((m = pathname.match(/^(?:\/Users\/[^/]+)?\/Items\/([^/]+)$/)) && req.method === 'GET') {
       const lib2 = allLibraries().find(l => l.id === m[1]);
       if (lib2) {
+        if (!userAllowsLibrary(user, lib2)) return sendJson(res, 404, { error: 'item not found' });
         const icon = moduleIcon(lib2.moduleIds[0]);
         const childCount = lib2.catpaw ? (await catHomeClasses(lib2.catpawKey)).length : libraryRootItems(lib2, user.id).length;
         return sendJson(res, 200, { Name: lib2.name, ServerId: SERVER_ID, Id: lib2.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: lib2.collectionType, ChildCount: childCount, ImageTags: { Primary: sha(icon || lib2.id).slice(0, 12) }, UserData: {} });
       }
       const catRec = catpaw.getItem(m[1]);
-      if (catRec) return sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token));
+      if (catRec) return scopeAllows(user, 'video') ? sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token)) : sendJson(res, 404, { error: 'item not found' });
       const rec = registry[m[1]];
-      if (!rec) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
       return sendJson(res, 200, toEmbyItem(rec, user.id, serverUrl, token));
     }
 
     if ((m = pathname.match(/^\/Items\/([^/]+)\/PlaybackInfo$/))) {
       const catRec = catpaw.getItem(m[1]);
       if (catRec) {
+        if (!scopeAllows(user, 'video')) return sendJson(res, 404, { error: 'item not found' });
         let cur = catRec;
         if (cur.kind === 'vod') {
           if (!cur.detailAt || Date.now() - cur.detailAt > 10 * 60 * 1000) {
@@ -2052,7 +2127,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { MediaSources: [catVideoSource(cur, serverUrl, token, resolved)], PlaySessionId: crypto.randomUUID() });
       }
       const rec = registry[m[1]];
-      if (!rec) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
       let resolved = null;
       try { resolved = await resolveResource(rec); } catch (e) { console.error('[playbackinfo]', e.message); }
       return sendJson(res, 200, { MediaSources: [mediaSource(rec, serverUrl, token, resolved)], PlaySessionId: crypto.randomUUID() });
@@ -2060,14 +2135,14 @@ const server = http.createServer(async (req, res) => {
 
     if ((m = pathname.match(/^\/Audio\/([^/]+)\/stream(?:\.[a-z0-9]+)?$/i))) {
       const rec = registry[m[1]];
-      if (!rec) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
       return streamResource(req, res, rec);
     }
 
     // ---------- 猫源视频：直链 / m3u8 播放与分片代理、剧集季与集 ----------
     if ((m = pathname.match(/^\/Videos\/([^/]+)\/(?:[^/]+\/)?stream(?:\.[a-z0-9]+)?$/i))) {
       const catRec = catpaw.getItem(m[1]);
-      if (!catRec) return sendJson(res, 404, { error: 'item not found' });
+      if (!catRec || !scopeAllows(user, 'video')) return sendJson(res, 404, { error: 'item not found' });
       let resolved;
       try { resolved = await catpaw.resolvePlay(catRec); }
       catch (e) { return sendJson(res, 502, { error: '猫源取址失败：' + e.message }); }
@@ -2075,6 +2150,7 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = pathname.match(/^\/Videos\/([^/]+)\/proxy$/))) {
       const recId = m[1];
+      if (!scopeAllows(user, 'video')) return sendJson(res, 404, { error: 'item not found' });
       const upstreamUrl = catUnb64Url(url.searchParams.get('u') || '');
       if (!/^https?:\/\//i.test(upstreamUrl)) return sendJson(res, 400, { error: 'bad proxy url' });
       let headers = catpaw.playHeaders(recId);
@@ -2086,11 +2162,12 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = pathname.match(/^\/(?:Users\/[^/]+\/)?Shows\/([^/]+)$/)) && req.method === 'GET') {
       const catRec = catpaw.getItem(m[1]);
-      if (catRec) return sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token));
+      if (catRec) return scopeAllows(user, 'video') ? sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token)) : sendJson(res, 404, { error: 'item not found' });
     }
     if ((m = pathname.match(/^\/(?:Users\/[^/]+\/)?Shows\/([^/]+)\/(Seasons|Episodes)$/))) {
       let catRec = catpaw.getItem(m[1]);
       if (catRec) {
+        if (!scopeAllows(user, 'video')) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
         if (catRec.kind === 'vod') {
           try { await catpaw.ensureDetail(catRec.key, catRec.vodId); } catch (e) { console.error('[catpaw] detail failed', e.message); }
           catRec = catpaw.getItem(catRec.id) || catRec;
@@ -2113,6 +2190,7 @@ const server = http.createServer(async (req, res) => {
       const catLibs = [];
       const otherLibs = [];
       for (const lib of allLibraries()) {
+        if (!userAllowsLibrary(user, lib)) continue;
         if (lib.catpaw) catLibs.push(lib); else otherLibs.push(lib);
       }
       // 视频 / 猫源结果优先，避免大量音频结果填满 50 条上限把视频挤掉
@@ -2131,11 +2209,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if ((m = pathname.match(/^\/Users\/[^/]+\/FavoriteItems\/([^/]+)$/))) {
-      setFavorite(user.id, m[1], req.method === 'POST');
       const rec = registry[m[1]];
+      if (rec && !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
+      setFavorite(user.id, m[1], req.method === 'POST');
       return sendJson(res, 200, rec ? toEmbyItem(rec, user.id, serverUrl, token).UserData : {});
     }
     if ((m = pathname.match(/^\/Users\/[^/]+\/PlayedItems\/([^/]+)$/))) {
+      const recP = registry[m[1]];
+      if (recP && !userAllowsRecord(user, recP)) return sendJson(res, 404, { error: 'item not found' });
       const d = ud(user.id, m[1]);
       d.played = req.method === 'POST';
       if (d.played) { saveResume(user.id, m[1], 0, parseDurationSec(registry[m[1]]?.raw || {}), { finished: true, source: 'emby' }); recordPlay(user.id, m[1], 0, true); }
@@ -2161,7 +2242,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/Sessions/Capabilities' || pathname === '/Sessions/Capabilities/Full') { res.writeHead(204); return res.end(); }
     if ((m = pathname.match(/^\/(?:Audio|Items)\/([^/]+)\/Lyrics$/))) {
       const rec = registry[m[1]];
-      if (!rec) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
       const ly = await fetchLyrics(rec);
       if (!ly.lines.length) return sendJson(res, 404, { error: 'no lyrics' });
       return sendJson(res, 200, {
@@ -2172,6 +2253,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/Artists' || pathname === '/Artists/AlbumArtists') {
       const map = new Map();
       for (const rec of Object.values(registry)) {
+        if (!userAllowsRecord(user, rec)) continue;
         for (const pp of rec.raw?.peoples || []) {
           const name = clean(pp.title || pp.name); if (!name || map.has(name)) continue;
           map.set(name, { Name: name, ServerId: SERVER_ID, Id: artistIdOf(name), Type: 'MusicArtist', IsFolder: true,
@@ -2183,6 +2265,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
     }
     if (pathname === '/MusicGenres' || pathname === '/Genres') {
+      if (!scopeAllows(user, 'music')) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
       const lib = baseLibraries()[0];
       const items = libraryRootItems(lib, user.id)
         .filter(e => classifyEntry(registry[e.Id]?.entryId || '') === 'genre')
@@ -2570,6 +2653,30 @@ async function subsonicApi(req, res, url, pathname) {
     }
   }
   try {
+    // 内容分类权限：没有 music 权限的账号（如只看影视）Subsonic 一律给空结果，不让客户端报错
+    if (!scopeAllows(user, 'music')) {
+      const emptyMap = {
+        getMusicFolders: { musicFolders: { musicFolder: [] } },
+        getGenres: { genres: { genre: [] } },
+        getAlbumList2: { albumList2: { album: [] } },
+        getAlbumList: { albumList2: { album: [] } },
+        getRandomSongs: { randomSongs: { song: [] } },
+        getSongsByGenre: { songsByGenre: { song: [] } },
+        getArtists: { artists: { ignoredArticles: '', index: [] } },
+        getIndexes: { indexes: { ignoredArticles: '', index: [] } },
+        search3: { searchResult3: { artist: [], album: [], song: [] } },
+        search2: { searchResult2: { artist: [], album: [], song: [] } },
+        getStarred2: { starred2: { artist: [], album: [], song: [] } },
+        getStarred: { starred: { artist: [], album: [], song: [] } },
+        getPlaylists: { playlists: { playlist: [] } },
+        getTopSongs: { topSongs: { song: [] } },
+        getSimilarSongs2: { similarSongs2: { song: [] } },
+        getSimilarSongs: { similarSongs2: { song: [] } },
+        getPlayQueue: { playQueue: { entry: [], current: null, position: 0 } },
+      };
+      if (Object.prototype.hasOwnProperty.call(emptyMap, method)) return subJson(res, emptyMap[method]);
+      if (['getAlbum', 'getSong', 'getArtist', 'getPlaylist', 'getArtistInfo2', 'getArtistInfo', 'getAlbumInfo2', 'stream', 'download', 'getLyricsBySongId', 'getLyrics'].includes(method)) return subErr(res, 70, 'Not found');
+    }
     switch (method) {
       case 'ping': return subJson(res, {});
       case 'getLicense': return subJson(res, { license: { valid: true, email: '', licenseExpires: '2099-01-01T00:00:00.000Z' } });
@@ -3021,6 +3128,13 @@ function absLibs() {
   }
   return [ABS_LIBS[0], ...perModule, ABS_LIBS[1], ...extra];
 }
+function allowedAbsLibs(user) {
+  if (!user || !user.scopes) return absLibs();
+  return absLibs().filter(l => {
+    const base = allLibraries().find(x => x.id === l.libId);
+    return base ? userAllowsLibrary(user, base) : scopeAllows(user, 'audiobook');
+  });
+}
 function absCanonicalLib(rec, fallback) {
   // 一本书只能属于一个库：列表在平台库里 libraryId=abs-mod-*，详情却回总库
   // abs-audiobook 时，Rex 详情页按库校验/缓存对不上，点开显示空。
@@ -3076,14 +3190,16 @@ function absProgressObj(userId, itemId, prog, mediaType) {
 }
 function absUser(user) {
   const mediaProgress = [];
+  const libs = allowedAbsLibs(user);
   for (const [itemId, { prog }] of absProgressEntries()) {
+    if (registry[itemId] && !userAllowsRecord(user, registry[itemId])) continue;
     mediaProgress.push(absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book'));
   }
   return {
     id: user.id, username: user.name, email: null, type: user.name === 'admin' ? 'root' : 'user',
     token: sign(user.id), isActive: true, isLocked: false, lastSeen: Date.now(), createdAt: Date.now(),
-    permissions: { download: true, update: true, delete: false, upload: false, accessAllLibraries: true, accessAllTags: true, accessExplicitContent: true },
-    librariesAccessible: absLibs().map(l => l.id), itemTagsAccessible: [], mediaProgress,
+    permissions: { download: true, update: true, delete: false, upload: false, accessAllLibraries: libs.length === absLibs().length, accessAllTags: true, accessExplicitContent: true },
+    librariesAccessible: libs.map(l => l.id), itemTagsAccessible: [], mediaProgress,
     seriesHideFromContinueListening: [], bookmarks: [], hasOpenIDLink: false,
   };
 }
@@ -3353,7 +3469,7 @@ async function absApi(req, res, url, pathname) {
     const body = await readBody(req);
     const user = config.users.find(u => u.name === body.username && verifyPassword(body.password ?? '', u.password));
     if (!user) return sendJson(res, 401, 'Invalid username or password');
-    return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: ABS_LIBS[0].id, serverSettings: absServerSettings, ereaderDevices: [], Source: 'local' });
+    return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: (allowedAbsLibs(user)[0] || {}).id || '', serverSettings: absServerSettings, ereaderDevices: [], Source: 'local' });
   }
   if (pathname === '/logout') return sendJson(res, 200, { ok: true });
   // 封面/文件允许 ?token=（absAuth 已支持）
@@ -3362,7 +3478,7 @@ async function absApi(req, res, url, pathname) {
   const token = sign(user.id);
   const q = url.searchParams;
 
-  if (pathname === '/api/authorize' && req.method === 'POST') return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: ABS_LIBS[0].id, serverSettings: absServerSettings, ereaderDevices: [] });
+  if (pathname === '/api/authorize' && req.method === 'POST') return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: (allowedAbsLibs(user)[0] || {}).id || '', serverSettings: absServerSettings, ereaderDevices: [] });
   if (pathname === '/api/me') return sendJson(res, 200, absUser(user));
   if (pathname === '/api/me/listening-stats') {
     const info = playStatsInfo();
@@ -3371,7 +3487,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { totalTime: info.totalSeconds, items, days, dayOfWeek: {}, today: Math.round(info.today.seconds || 0) });
   }
   if (pathname === '/api/me/listening-sessions') return sendJson(res, 200, { total: 0, numPages: 0, page: 0, itemsPerPage: 10, sessions: [] });
-  if (pathname === '/api/libraries') return sendJson(res, 200, { libraries: absLibs().map(absLibrary) });
+  if (pathname === '/api/libraries') return sendJson(res, 200, { libraries: allowedAbsLibs(user).map(absLibrary) });
   if (pathname === '/api/collections') return sendJson(res, 200, { collections: [] });
   if (pathname === '/api/playlists') return sendJson(res, 200, { playlists: [] });
   if (pathname === '/api/authors') return sendJson(res, 200, { authors: [] });
@@ -3379,19 +3495,19 @@ async function absApi(req, res, url, pathname) {
   if (pathname === '/api/users') return sendJson(res, 200, { users: [absUser(user)] });
 
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)$/))) {
-    const absLib = absLibs().find(l => l.id === m[1]);
+    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const lib = absLibrary(absLib);
     if (/filterdata/i.test(q.get('include') || '')) { lib.filterData = absFilterData(absLib); lib.filterdata = lib.filterData; }
     return sendJson(res, 200, { library: lib });
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/filterdata$/))) {
-    const absLib = absLibs().find(l => l.id === m[1]);
+    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     return sendJson(res, 200, absFilterData(absLib));
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/items$/))) {
-    const absLib = absLibs().find(l => l.id === m[1]);
+    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const filter = q.get('filter') || '';
     let recs = null;
@@ -3441,7 +3557,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { results, total, limit: limit || total, page, sortBy: q.get('sort') || 'addedAt', sortDesc: q.get('desc') === '1', filterBy: q.get('filter') || null, mediaType: absLib.mediaType, minified: q.get('minified') === '1', collapseseries: q.get('collapseseries') === '1', include: q.get('include') || null, offset: page * (limit || total) });
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/personalized$/))) {
-    const absLib = absLibs().find(l => l.id === m[1]);
+    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const shelfType = absLib.mediaType;
     const shelfLimit = Math.min(30, Math.max(1, Number(q.get('limit') || 10) || 10));
@@ -3494,7 +3610,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, shelves);
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/search$/))) {
-    const absLib = absLibs().find(l => l.id === m[1]);
+    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const term = q.get('q') || '';
     const lib = allLibraries().find(l => l.id === absLib.libId);
@@ -3509,17 +3625,18 @@ async function absApi(req, res, url, pathname) {
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/cover$/))) {
     const rec = registry[m[1]];
+    if (rec && !userAllowsRecord(user, rec)) return sendJson(res, 404, 'Item not found');
     const poster = rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '';
     return serveCover(req, res, m[1], poster, rec?.raw?.title);
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/file\/([^/]+)$/))) {
     const ch = absRecByIno(m[2]);
-    if (!ch) return sendJson(res, 404, 'File not found');
+    if (!ch || !userAllowsRecord(user, ch)) return sendJson(res, 404, 'File not found');
     return proxyStream(req, res, ch);
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/play(?:\/([^/]+))?$/)) && req.method === 'POST') {
     const rec = registry[m[1]];
-    if (!rec) return sendJson(res, 404, 'Item not found');
+    if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, 'Item not found');
     const absLib = absCanonicalLib(rec);
     const body = await readBody(req).catch(() => ({}));
     const chapters = await absChaptersFast(rec);
@@ -3554,7 +3671,7 @@ async function absApi(req, res, url, pathname) {
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)$/)) && req.method === 'GET') {
     const rec = registry[m[1]];
-    if (!rec) return sendJson(res, 404, 'Item not found');
+    if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, 'Item not found');
     const absLib = absCanonicalLib(rec);
     const t0 = Date.now();
     const chapters = await absChaptersFast(rec);
@@ -3594,7 +3711,7 @@ async function absApi(req, res, url, pathname) {
       .filter(([id, { prog, snapshot }]) => {
         if (prog.isFinished || !(prog.currentTime > 0)) return false;
         if (!registry[id] && snapshot) { registry[id] = { id, ...snapshot }; saveRegistry(); }
-        return !!registry[id];
+        return !!registry[id] && userAllowsRecord(user, registry[id]);
       })
       .sort((a, b) => (b[1].prog.lastUpdate || 0) - (a[1].prog.lastUpdate || 0))
       .slice(0, limit)
@@ -3606,7 +3723,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { libraryItems });
   }
   if (pathname === '/api/me/progress' && req.method === 'GET') {
-    return sendJson(res, 200, absProgressEntries().map(([itemId, { prog }]) => absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book')));
+    return sendJson(res, 200, absProgressEntries().filter(([itemId]) => !registry[itemId] || userAllowsRecord(user, registry[itemId])).map(([itemId, { prog }]) => absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book')));
   }
   if ((m = pathname.match(/^\/api\/me\/progress\/([^/]+)(?:\/([^/]+))?$/))) {
     const itemId = m[1], episodeId = m[2] || null;
@@ -4113,7 +4230,7 @@ async function panelApi(req, res, url, pathname) {
       bundle: bundleStatus(),
       logs: reqLog.slice(-100).reverse(),
       resolveLog: resolveLog.slice().reverse(),
-      users: config.users.map(u => ({ id: u.id, name: u.name })),
+      users: config.users.map(u => ({ id: u.id, name: u.name, note: ensureUserDefaults(u).note, scopes: { ...ensureUserDefaults(u).scopes } })),
       login: loginState(),
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, originalTitle: mod._origTitle || mod.metadata.title, customTitle: config.moduleTitles?.[id] || '', version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
@@ -4560,24 +4677,40 @@ async function panelApi(req, res, url, pathname) {
     const name = String(body.name || '').trim();
     if (!name) return sendJson(res, 400, { error: '用户名不能为空' });
     if (name.length > 64) return sendJson(res, 400, { error: '用户名太长' });
+    const hasScopes = body.scopes && typeof body.scopes === 'object';
     // 带 id = 改已有账号（可改名，密码留空不改）；不带 id = 新建（同名则改其密码，兼容旧面板）
     if (body.id) {
       const target = config.users.find(u => u.id === body.id);
       if (!target) return sendJson(res, 404, { error: '账号不存在，刷新面板再试' });
       if (config.users.some(u => u.id !== target.id && u.name === name)) return sendJson(res, 400, { error: '这个名字已被其他账号占用' });
+      ensureUserDefaults(target);
+      const nextScopes = hasScopes ? normalizeScopes(body.scopes, target.scopes) : target.scopes;
+      if (!scopesValid(nextScopes)) return sendJson(res, 400, { error: '至少保留一个内容分类' });
+      if (Object.prototype.hasOwnProperty.call(body, 'note')) target.note = normalizeNote(body.note);
+      target.scopes = nextScopes;
       const renamed = target.name !== name;
       target.name = name;
       if (body.password) target.password = hashPassword(body.password);
       saveConfig();
-      return sendJson(res, 200, { ok: true, renamed, id: target.id, name: target.name });
+      return sendJson(res, 200, { ok: true, renamed, id: target.id, name: target.name, note: target.note, scopes: target.scopes });
     }
+    const scopes = hasScopes ? normalizeScopes(body.scopes, SCOPE_DEFAULT) : { ...SCOPE_DEFAULT };
+    if (!scopesValid(scopes)) return sendJson(res, 400, { error: '至少保留一个内容分类' });
+    const note = normalizeNote(body.note);
     if (!body.password) return sendJson(res, 400, { error: '新建账号要填密码（改已有账号请先点选账号行）' });
     const exist = config.users.find(u => u.name === name);
-    if (exist) { exist.password = hashPassword(body.password); saveConfig(); return sendJson(res, 200, { ok: true, id: exist.id, name }); }
+    if (exist) {
+      exist.password = hashPassword(body.password);
+      if (hasScopes) exist.scopes = scopes;
+      if (Object.prototype.hasOwnProperty.call(body, 'note')) exist.note = note;
+      ensureUserDefaults(exist);
+      saveConfig();
+      return sendJson(res, 200, { ok: true, id: exist.id, name, note: exist.note, scopes: exist.scopes });
+    }
     const id = 'user-' + sha(name + ':' + Date.now()).slice(0, 8);
-    config.users.push({ id, name, password: hashPassword(body.password) });
+    config.users.push({ id, name, password: hashPassword(body.password), note, scopes });
     saveConfig();
-    return sendJson(res, 200, { ok: true, created: true, id, name });
+    return sendJson(res, 200, { ok: true, created: true, id, name, note, scopes });
   }
   if (pathname === '/api/panel/catpaw/add' && req.method === 'POST') {
     const body = await readBody(req);
