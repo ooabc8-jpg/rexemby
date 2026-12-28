@@ -178,6 +178,27 @@ async function main() {
     check(st.json.catpawBundle && st.json.catpawBundle.configured === false && st.json.catpawBundle.status === 'unconfigured', 'initial state: catpawBundle unconfigured');
     const panelPage = await jget('/panel');
     check(panelPage.text.includes('id="catburl"') && panelPage.text.includes('subscribeCatBundle()') && panelPage.text.includes('整包订阅（.md5 / index.js）'), 'panel HTML contains whole-bundle subscription card');
+    check(panelPage.text.includes('打开配置中心') && panelPage.text.includes('/api/panel/catpaw-bundle/ui/') && panelPage.text.includes('网盘扫码 / Cookie'), 'panel HTML contains「打开配置中心」entry in whole-bundle card');
+
+    // ---- 配置中心反向代理：未登录、未订阅 ----
+    console.log('--- config center proxy: auth & unavailable ---');
+    const UI = '/api/panel/catpaw-bundle/ui';
+    const FC = '/api/panel/catpaw-bundle/full-config';
+    let pRes = await fetch(BASE + UI + '/', { redirect: 'manual' });
+    check(pRes.status === 401 || pRes.status === 302, 'unauthenticated GET config center rejected (' + pRes.status + ')');
+    await pRes.arrayBuffer();
+    pRes = await fetch(BASE + UI + '/pans/setting', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"simplifyEpisodeNames":true}' });
+    check(pRes.status === 401 || pRes.status === 302, 'unauthenticated PUT config API rejected (' + pRes.status + ')');
+    await pRes.arrayBuffer();
+    pRes = await fetch(BASE + FC);
+    check(pRes.status === 401 || pRes.status === 302, 'unauthenticated full-config alias rejected (' + pRes.status + ')');
+    await pRes.arrayBuffer();
+    pRes = await fetch(BASE + UI + '/', { headers: PH });
+    let pTxt = await pRes.text();
+    check(pRes.status === 503 && /整包/.test(pTxt), 'authenticated config center before subscribe → 503 friendly JSON: ' + pRes.status + ' ' + pTxt.slice(0, 90));
+    pRes = await fetch(BASE + UI + '/', { headers: { ...PH, accept: 'text/html' } });
+    pTxt = await pRes.text();
+    check(pRes.status === 503 && /text\/html/.test(pRes.headers.get('content-type') || '') && /配置中心/.test(pTxt), 'config center before subscribe (HTML accept) → 503 friendly HTML');
 
     // ---- 订阅 .md5 URL ----
     console.log('--- subscribe via .md5 URL ---');
@@ -197,6 +218,48 @@ async function main() {
     check(!fs.existsSync(path.join(bdir, 'custom-spiders', '坏.js')), 'mis-verified source file not written');
     check(!fs.existsSync(path.join(bdir, 'custom-spiders', '推送.js')), 'type-4 source not downloaded');
     console.log('  info: bundle child RSS ~' + rssMb(bun.pid) + ' MB (offline fake bundle)');
+
+    // ---- 配置中心反向代理（面板登录保护）----
+    console.log('--- config center proxy: authenticated rewrite / POST / PUT / cookies / binary ---');
+    const cookieAuth = { cookie: 'panel=' + pl.json.token + '; catpaw_panel=client-catpaw' };
+    pRes = await fetch(BASE + UI + '/', { headers: cookieAuth });
+    const uiHtml = await pRes.text();
+    check(pRes.status === 200 && /CatPaw fake config center/.test(uiHtml), 'cookie-authenticated GET /ui/ serves bundle /website HTML (200)');
+    check(uiHtml.includes('baseURL="/api/panel/catpaw-bundle/ui"') && uiHtml.includes('/api/panel/catpaw-bundle/ui/pans/list') && !uiHtml.includes('"/website'), 'HTML /website baseURL & absolute paths rewritten to proxy prefix');
+    check(uiHtml.includes('"/api/panel/catpaw-bundle/full-config"') && !uiHtml.includes('"/full-config"'), 'HTML "/full-config" rewritten to proxy full-config alias');
+    check(!uiHtml.includes('127.0.0.1:' + bun.port), 'HTML keeps no loopback port references');
+    pRes = await fetch(BASE + UI, { headers: PH });
+    pTxt = await pRes.text();
+    check(pRes.status === 200 && /CatPaw fake config center/.test(pTxt), 'GET /ui (no trailing slash) maps to bundle /website');
+    pRes = await fetch(BASE + UI + '/pans/list', { headers: PH });
+    let pJson = await pRes.json();
+    check(pRes.status === 200 && pJson.code === 0 && pJson.data[0].key === 'quark', 'authenticated GET /ui/pans/list → bundle /website/pans/list JSON');
+    pRes = await fetch(BASE + FC, { headers: PH });
+    pJson = await pRes.json();
+    check(pRes.status === 200 && pJson._version === 'v1' && Array.isArray(pJson.video.sites), 'authenticated GET full-config alias → bundle /full-config');
+    pRes = await fetch(BASE + UI + '/echo', { method: 'POST', headers: { ...cookieAuth, 'x-catpaw-panel': '1', 'content-type': 'application/json' }, body: JSON.stringify({ hello: '世界', nested: { n: 7 } }) });
+    pJson = await pRes.json();
+    check(pRes.status === 200 && pJson.method === 'POST' && pJson.body && pJson.body.hello === '世界' && pJson.body.nested.n === 7, 'POST JSON body forwarded intact to loopback bundle');
+    check(pJson.sawPanelHeader === '1', 'X-CatPaw-Panel header forwarded to bundle');
+    check(!/(^|;\s*)panel=/.test(pJson.cookie) && /catpaw_panel=client-catpaw/.test(pJson.cookie), 'RexEmby panel cookie stripped, bundle cookie forwarded: ' + pJson.cookie);
+    pRes = await fetch(BASE + UI + '/pans/setting', { method: 'PUT', headers: { ...PH, 'x-catpaw-panel': '1', 'content-type': 'application/json' }, body: JSON.stringify({ simplifyEpisodeNames: true }) });
+    pJson = await pRes.json();
+    const pSetCookies = typeof pRes.headers.getSetCookie === 'function' ? pRes.headers.getSetCookie() : (pRes.headers.get('set-cookie') ? [pRes.headers.get('set-cookie')] : []);
+    check(pRes.status === 200 && pJson.code === 0 && pJson.data.simplifyEpisodeNames === true, 'authenticated PUT /ui/pans/setting saves through proxy');
+    check(pSetCookies.some(c => /^catpaw_panel=fake-session/.test(c) && /Path=\/api\/panel\/catpaw-bundle\/ui/.test(c)), 'bundle Set-Cookie scoped to proxy prefix: ' + pSetCookies.join(' | '));
+    check(!pSetCookies.some(c => /^panel=/.test(c)), 'Set-Cookie named panel dropped (no RexEmby session clash)');
+    pRes = await fetch(BASE + UI + '/pans/setting', { headers: PH });
+    pJson = await pRes.json();
+    check(pRes.status === 200 && pJson.data.simplifyEpisodeNames === true, 'saved setting readable back through proxy');
+    pRes = await fetch(BASE + UI + '/go', { headers: PH, redirect: 'manual' });
+    await pRes.arrayBuffer();
+    check(pRes.status === 302 && pRes.headers.get('location') === '/api/panel/catpaw-bundle/ui/pans/list', 'Location /website/... rewritten to proxy prefix: ' + pRes.headers.get('location'));
+    pRes = await fetch(BASE + UI + '/logo.png', { headers: PH });
+    const pngBuf = Buffer.from(await pRes.arrayBuffer());
+    check(pRes.status === 200 && (pRes.headers.get('content-type') || '').startsWith('image/png') && pngBuf.equals(PNG_1X1), 'binary response (QR / image) streamed through unchanged');
+    pRes = await fetch(BASE + UI + '/..%2f..%2fspider/demo/3/home', { headers: PH });
+    await pRes.arrayBuffer();
+    check(pRes.status === 400, 'encoded dot-dot traversal cannot escape /website (' + pRes.status + ')');
 
     // ---- 只监听 127.0.0.1（主服务 + 辅助服务）----
     console.log('--- loopback-only binding ---');
@@ -293,11 +356,20 @@ async function main() {
     const pid1 = bun.pid;
     r = await jpost('/api/panel/catpaw-bundle/toggle', { enabled: false }, PH);
     check(r.json.ok === true && r.json.bundle.status === 'disabled' && r.json.bundle.running === false && isAlive(pid1) === false, 'bundle disabled → child process exited (no zombie)');
+    pRes = await fetch(BASE + UI + '/', { headers: PH });
+    pTxt = await pRes.text();
+    check(pRes.status === 503 && /整包/.test(pTxt) && pRes.status !== 500, 'config center when bundle disabled → 503 friendly (not 500)');
+    pRes = await fetch(BASE + FC, { headers: PH });
+    await pRes.arrayBuffer();
+    check(pRes.status === 503, 'full-config alias when bundle disabled → 503');
     v2 = await jget('/Users/' + uid + '/Views' + A);
     check(!v2.json.Items.some(i => i.Id === 'lib-catb-demo'), 'all bundle libraries hidden when disabled');
     r = await jpost('/api/panel/catpaw-bundle/toggle', { enabled: true }, PH);
     check(r.json.ok === true && r.json.bundle.status === 'running' && r.json.bundle.pid > 0 && r.json.bundle.pid !== pid1, 'bundle re-enabled → new child running');
     bun = r.json.bundle;
+    pRes = await fetch(BASE + UI + '/', { headers: PH });
+    pTxt = await pRes.text();
+    check(pRes.status === 200 && /CatPaw fake config center/.test(pTxt), 'config center reachable again after bundle re-enabled (new port)');
     v2 = await jget('/Users/' + uid + '/Views' + A);
     check(v2.json.Items.some(i => i.Id === 'lib-catb-demo'), 'library back after bundle enable');
 
@@ -314,6 +386,9 @@ async function main() {
     check(r.json.ok === true && r.json.updated === true && r.json.md5 === expectedV2 && r.json.bundleChanged === true, 'check detects new bundle MD5 → updated');
     bun = r.json.bundle;
     check(bun.status === 'running' && bun.md5 === expectedV2 && bun.pid !== pid2 && await waitDead(pid2, 5000), 'v2 running on new child, old child exited');
+    pRes = await fetch(BASE + UI + '/pans/list', { headers: PH });
+    await pRes.arrayBuffer();
+    check(pRes.status === 200, 'config center proxy follows bundle update to new child port');
     const fc2 = await (await fetch('http://127.0.0.1:' + bun.port + '/full-config')).json();
     check(fc2._version === 'v2', 'new child serves v2 /full-config');
     const viewsV2 = await jget('/Users/' + uid + '/Views' + A);

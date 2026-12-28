@@ -275,6 +275,14 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
 .catbstat b{display:block;font-size:13px;font-weight:600;word-break:break-all}
 .catbwarn{color:#B25E00;font-size:12.5px;margin:6px 0 0;line-height:1.5;word-break:break-word}
 .catberr{color:var(--bad);font-size:12.5px;margin:6px 0 0;line-height:1.5;word-break:break-word}
+.catbcfg .hint{margin:4px 0 0}
+.catbcfgrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+.catbopen{padding:11px 24px;border-radius:12px;font-size:14.5px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;white-space:nowrap;font-family:inherit}
+a.catbopen{background:var(--grad);color:#fff;cursor:pointer;transition:.18s}a.catbopen:hover{transform:translateY(-1px)}
+.catbopen.off{background:#E5E5EA;color:var(--mut);cursor:not-allowed}
+.catbcfgnote{color:var(--mut);font-size:12px;line-height:1.5}
+.catbcfgoff{color:#B25E00;font-size:12.5px;line-height:1.5;word-break:break-word}
+@media(max-width:820px){.catbcfgrow{gap:10px}.catbopen{padding:9px 14px;font-size:13.5px}.catbcfgnote{flex:1 1 100%}}
 </style></head><body>
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
@@ -607,6 +615,11 @@ function paint(anim){
       +'<label class="fl">整包订阅链接（.md5 或 index.js）</label><input id="catburl" type="text" placeholder="https://raw.githubusercontent.com/woleigedouer/CatPawOpen/main/dist/index.js.md5" value="'+esc(cb.url||'')+'">'
       +'<div class="btnrow"><button class="act" id="catbsubbtn" onclick="subscribeCatBundle()">'+(cb.configured?'订阅 / 更新':'订阅')+'</button>'
       +(cb.configured?'<button class="ghost" onclick="checkCatBundle()">检查更新</button><button class="ghost" onclick="restartCatBundle()">重启</button><button class="danger" onclick="removeCatBundle()">移除</button>':'')+'</div>';
+    const catbCfgOff=cb.running?'':(!cb.configured?'先订阅并启用整包，才能打开配置中心':cb.status==='disabled'?'整包已停用：先在下方打开「启用整包」开关':cb.status==='error'?'整包异常：先看错误提示或点「重启」':(cb.status==='updating'||cb.status==='starting')?'整包正在更新 / 启动，稍等几秒再试':cb.status==='stopped'?'整包已停止：点「重启」或打开启用开关':'整包未运行');
+    h+='<div class="subsec catbcfg"><div class="st">配置中心</div><p class="hint">网盘扫码 / Cookie（夸克、UC、115、阿里、百度、迅雷等）、TG、弹幕、站源参数；通过面板登录保护访问，不额外暴露端口。</p>'
+      +'<div class="catbcfgrow">'
+      +(cb.running?'<a class="catbopen" href="/api/panel/catpaw-bundle/ui/" target="_blank" rel="noopener">打开配置中心</a><small class="catbcfgnote">新标签页打开 · 需保持本面板已登录</small>':'<span class="catbopen off" aria-disabled="true">打开配置中心</span><small class="catbcfgoff">'+esc(catbCfgOff)+'</small>')
+      +'</div></div>';
     if(cb.configured){
       h+='<div class="subsec"><div class="st">整包状态</div>'
         +'<div class="irow"><div class="itx"><b>启用整包</b><small>关闭会停止子进程并隐藏全部整包视频库；未订阅时完全不启动</small></div><label class="switch"><input type="checkbox"'+(cb.enabled?' checked':'')+' onchange="toggleCatBundle(this.checked)"><i></i></label></div>'

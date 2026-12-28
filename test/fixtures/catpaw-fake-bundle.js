@@ -8,6 +8,8 @@ const TOKEN = '__TOKEN__';
 void globalThis.catDartServerPort; // 与真实整包一致：让整包标识检查通过（运行器会提供该全局）
 
 let mainSrv = null, auxSrv = null, auxPort = 0;
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+let panSetting = { simplifyEpisodeNames: false };
 
 function json(res, code, obj) {
   const b = Buffer.from(JSON.stringify(obj), 'utf8');
@@ -30,6 +32,29 @@ exports.start = async function (cfg) {
 
   const handler = async (req, res) => {
     const u = new URL(req.url, 'http://x');
+    // ---- 模拟整包内置配置中心 /website（挂在 127.0.0.1:<port>，由 RexEmby 面板鉴权反代）----
+    if (req.method === 'GET' && (u.pathname === '/website' || u.pathname === '/website/')) {
+      const b = Buffer.from('<!doctype html><html><head><meta charset="utf-8"><title>CatPaw 配置中心</title></head><body><div id="app">CatPaw fake config center</div><script>const baseURL="/website";fetch("/website/pans/list");fetch("/full-config");</script></body></html>', 'utf8');
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': b.length });
+      return res.end(b);
+    }
+    if (req.method === 'GET' && u.pathname === '/website/panel-auth/status') return json(res, 200, { code: 0, data: { enabled: false, source: 'default', authenticated: true } });
+    if (req.method === 'GET' && u.pathname === '/website/pans/list') return json(res, 200, { code: 0, data: [{ key: 'quark', name: '夸克', enable: true }] });
+    if (req.method === 'GET' && u.pathname === '/website/pans/setting') return json(res, 200, { code: 0, data: panSetting });
+    if (req.method === 'PUT' && u.pathname === '/website/pans/setting') {
+      const body = await readBody(req);
+      panSetting = { ...panSetting, ...body };
+      const b = Buffer.from(JSON.stringify({ code: 0, data: panSetting }), 'utf8');
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': b.length,
+        'set-cookie': ['catpaw_panel=fake-session; Path=/; HttpOnly; SameSite=Strict', 'panel=must-not-leak; Path=/; HttpOnly'] });
+      return res.end(b);
+    }
+    if (req.method === 'POST' && u.pathname === '/website/echo') {
+      const body = await readBody(req);
+      return json(res, 200, { method: req.method, body, sawPanelHeader: req.headers['x-catpaw-panel'] || '', cookie: req.headers.cookie || '', host: req.headers.host || '' });
+    }
+    if (req.method === 'GET' && u.pathname === '/website/go') { res.writeHead(302, { location: '/website/pans/list' }); return res.end(); }
+    if (req.method === 'GET' && u.pathname === '/website/logo.png') { res.writeHead(200, { 'content-type': 'image/png', 'content-length': PNG_1X1.length }); return res.end(PNG_1X1); }
     if (req.method === 'GET' && u.pathname === '/full-config') {
       return json(res, 200, {
         video: { sites: [

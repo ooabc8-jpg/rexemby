@@ -13,6 +13,7 @@ const { RexModule, PyModule } = require('./runtime');
 const { safeFetch } = require('./ssrf');
 const { createCatpaw } = require('./catpaw');
 const { createCatpawBundle } = require('./catpaw-bundle');
+const catpawBundleUi = require('./catpaw-bundle-ui-proxy');
 const { createCache } = require('./cache');
 const updater = require('./updater');
 const { panelHtml } = require('./panel');
@@ -4036,6 +4037,12 @@ async function panelApi(req, res, url, pathname) {
     return res.end(JSON.stringify({ ok: true, token: v }));
   }
   if (!panelAuthed(req)) return sendJson(res, 401, { error: 'unauthorized' });
+  // 猫源整包配置中心反向代理（/api/panel/catpaw-bundle/ui/... 与 /api/panel/catpaw-bundle/full-config）：
+  // 上面这一行已经对每个请求（GET/POST/PUT/DELETE…）校验过面板登录 Cookie / X-Panel-Token，未登录一律 401。
+  if (catpawBundleUi.isCatpawUiProxyPath(pathname)) {
+    catpawBundleUi.proxyCatpawBundleUi(req, res, url, pathname, { bundleState: catpawBundle.panelState() });
+    return;
+  }
   if (pathname === '/api/panel/state') {
     if (!updateCheckCache.checkedAt || Date.now() - updateCheckCache.checkedAt > 3600 * 1000) refreshUpdateCheck().catch(() => {});
     const base = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;

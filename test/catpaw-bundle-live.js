@@ -118,6 +118,31 @@ async function main() {
       check(!reached, 'aux danmu port 9321 not reachable on non-loopback ' + ip);
     }
 
+    // 2.5 配置中心反向代理（真实整包 /website 配置页面 + 配置 API，必须面板登录）
+    console.log('--- config center proxy on real bundle ---');
+    const UI = '/api/panel/catpaw-bundle/ui';
+    const FC = '/api/panel/catpaw-bundle/full-config';
+    let uiRes = await fetch(BASE + UI + '/', { redirect: 'manual' });
+    check(uiRes.status === 401 || uiRes.status === 302, 'unauthenticated config center rejected (' + uiRes.status + ')');
+    await uiRes.arrayBuffer();
+    const cookieH = { cookie: 'panel=' + pl.json.token };
+    uiRes = await fetch(BASE + UI + '/', { headers: cookieH, signal: AbortSignal.timeout(30000) });
+    const uiHtml = await uiRes.text();
+    check(uiRes.status === 200 && uiHtml.includes('id="app"') && uiHtml.includes('baseURL:"/api/panel/catpaw-bundle/ui"'), 'authenticated GET /ui/ serves rewritten CatPaw config HTML (' + uiHtml.length + ' bytes)');
+    check(!uiHtml.includes('/website/quark/qrcode') && uiHtml.includes('/api/panel/catpaw-bundle/ui/quark/qrcode'), 'HTML /website paths rewritten to proxy prefix');
+    for (const ep of ['/panel-auth/status', '/pans/list', '/sites/list', '/baseset/config', '/danmu/setting']) {
+      const rr = await fetch(BASE + UI + ep, { headers: { ...PH, 'x-catpaw-panel': '1' }, signal: AbortSignal.timeout(30000) });
+      const j = await rr.json();
+      check(rr.status === 200 && j && j.code === 0, 'config API via proxy ' + ep + ' → 200');
+    }
+    uiRes = await fetch(BASE + UI + '/pans/setting', { method: 'PUT', headers: { ...PH, 'x-catpaw-panel': '1', 'content-type': 'application/json' }, body: JSON.stringify({ simplifyEpisodeNames: true }) });
+    const putSet = await uiRes.json();
+    check(uiRes.status === 200 && putSet.code === 0 && putSet.data.simplifyEpisodeNames === true, 'PUT config setting through proxy → saved');
+    await fetch(BASE + UI + '/pans/setting', { method: 'PUT', headers: { ...PH, 'x-catpaw-panel': '1', 'content-type': 'application/json' }, body: JSON.stringify({ simplifyEpisodeNames: false }) });
+    uiRes = await fetch(BASE + FC, { headers: PH });
+    const fcAlias = await uiRes.json();
+    check(uiRes.status === 200 && fcAlias && fcAlias.video && Array.isArray(fcAlias.video.sites), 'full-config alias via proxy → 200 (' + fcAlias.video.sites.length + ' sites)');
+
     // 3. Emby 全链路
     console.log('--- Emby video layer end-to-end on real site ---');
     const login = await jpost('/Users/AuthenticateByName', { Username: 'admin', Pw: 'admin' });
