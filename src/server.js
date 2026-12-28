@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.26';
+const APP_VERSION = '0.7.27';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
 // 测试版通道清单：新版先只发到这里（作者自己切测试版先测），测好再同步到 update.json 推给正式版用户
@@ -19,7 +19,7 @@ const catpawBundleUi = require('./catpaw-bundle-ui-proxy');
 const { createCache } = require('./cache');
 const updater = require('./updater');
 const { panelHtml } = require('./panel');
-const { isHashed, hashPassword, verifyPassword } = require('./auth');
+const { isHashed, hashPassword, verifyPassword, encryptSecret, decryptSecret, verifySubsonicToken } = require('./auth');
 
 // ---------- 播放账号内容分类权限（music / audiobook / video）与备注 ----------
 // 老账号没有 scopes 字段时默认三类全开，升级不掉权限。
@@ -144,9 +144,9 @@ if (process.env.PANEL_PASSWORD) {
   console.log('[rexemby] panel password generated, saved to data/panel-password.txt');
 }
 const verifyPanelPassword = pw => verifyPassword(String(pw ?? '').trim(), panelPasswordHash);
-// 播放账号密码同样只存哈希，旧明文自动迁移
+// 播放账号密码同样只存哈希，旧明文自动迁移（同时生成 AES-256-GCM subSecret 供 Subsonic t+s 校验）
 for (const u of config.users || []) {
-  if (u.password && !isHashed(u.password)) u.password = hashPassword(u.password);
+  if (u.password && !isHashed(u.password)) { u._plainPw = u.password; u.password = hashPassword(u.password); }
   ensureUserDefaults(u);
 }
 function hasDefaultAdmin() {
@@ -155,6 +155,12 @@ function hasDefaultAdmin() {
 }
 saveConfig();
 const TOKEN_SECRET = config.tokenSecret || (config.tokenSecret = crypto.randomBytes(32).toString('hex'), saveConfig(), config.tokenSecret);
+function setUserPassword(user, pw) { user.password = hashPassword(pw); user.subSecret = encryptSecret(pw, TOKEN_SECRET); }
+for (const u of config.users || []) if (u._plainPw != null) { u.subSecret = encryptSecret(u._plainPw, TOKEN_SECRET); delete u._plainPw; }
+function captureUserPassword(user, pw) {
+  if (!user || pw == null) return;
+  if (decryptSecret(user.subSecret, TOKEN_SECRET) !== String(pw)) { user.subSecret = encryptSecret(pw, TOKEN_SECRET); saveConfig(); }
+}
 function safeEqual(a, b) {
   const ba = Buffer.from(String(a ?? '')), bb = Buffer.from(String(b ?? ''));
   return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
@@ -1958,7 +1964,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const user = config.users.find(u => u.name === body.Username && verifyPassword(body.Pw ?? body.Password ?? '', u.password));
       if (!user) { loginFailed(req); return sendJson(res, 401, { error: 'invalid username or password' }); }
-      loginSucceeded(req);
+      loginSucceeded(req); captureUserPassword(user, body.Pw ?? body.Password ?? '');
       return sendJson(res, 200, { User: publicUser(user), AccessToken: sign(user.id), ServerId: SERVER_ID, SessionInfo: { Id: 'sess-' + user.id, UserId: user.id, ServerId: SERVER_ID } });
     }
     if (pathname === '/Users/Public') return sendJson(res, 200, config.users.map(publicUser));
@@ -2363,7 +2369,14 @@ function subAuth(url) {
     const plain = p.startsWith('enc:') ? Buffer.from(p.slice(4), 'hex').toString('utf8') : p;
     return verifyPassword(plain, user.password) ? user : null;
   }
-  // t+s token 鉴权需要明文密码，密码哈希存储后已停用，请客户端改用 p/enc: 方式
+  // Subsonic t+s token 鉴权（Rex 音乐实际使用 t+s）：使用 AES-256-GCM 加密存盘的 subSecret 内存解密校验
+  const t = url.searchParams.get('t') || '';
+  const salt = url.searchParams.get('s') || '';
+  if (t && salt) {
+    const plain = decryptSecret(user.subSecret, TOKEN_SECRET);
+    if (plain != null) return verifySubsonicToken(t, salt, plain) ? user : null;
+    console.log('[subsonic] t+s auth but no subSecret for user', user.name, '- re-save password in panel or login via Emby once');
+  }
   return null;
 }
 function subJson(res, obj, code = 200) {
@@ -4690,7 +4703,7 @@ async function panelApi(req, res, url, pathname) {
       target.scopes = nextScopes;
       const renamed = target.name !== name;
       target.name = name;
-      if (body.password) target.password = hashPassword(body.password);
+      if (body.password) setUserPassword(target, body.password);
       saveConfig();
       return sendJson(res, 200, { ok: true, renamed, id: target.id, name: target.name, note: target.note, scopes: target.scopes });
     }
@@ -4700,7 +4713,7 @@ async function panelApi(req, res, url, pathname) {
     if (!body.password) return sendJson(res, 400, { error: '新建账号要填密码（改已有账号请先点选账号行）' });
     const exist = config.users.find(u => u.name === name);
     if (exist) {
-      exist.password = hashPassword(body.password);
+      setUserPassword(exist, body.password);
       if (hasScopes) exist.scopes = scopes;
       if (Object.prototype.hasOwnProperty.call(body, 'note')) exist.note = note;
       ensureUserDefaults(exist);
@@ -4708,7 +4721,8 @@ async function panelApi(req, res, url, pathname) {
       return sendJson(res, 200, { ok: true, id: exist.id, name, note: exist.note, scopes: exist.scopes });
     }
     const id = 'user-' + sha(name + ':' + Date.now()).slice(0, 8);
-    config.users.push({ id, name, password: hashPassword(body.password), note, scopes });
+    const newUser = { id, name, note, scopes }; setUserPassword(newUser, body.password);
+    config.users.push(newUser);
     saveConfig();
     return sendJson(res, 200, { ok: true, created: true, id, name, note, scopes });
   }
