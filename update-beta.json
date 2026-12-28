@@ -1,1 +1,1 @@
-{"version": "0.7.28", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.28/rexemby-v0.7.28.tgz", "sha256": "59ae2d7bcafd6e9a3da51225441d9e328a797abb8e91d60ff617ffc4ce32c257", "notes": "测试版：换上项目图标（两只泰迪），面板 favicon/logo/登录卡统一新图标。"}
+{"version": "0.7.29", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.29/rexemby-v0.7.29.tgz", "sha256": "3fbb644b9f8c36a13eadafbefffb458eba956a048ae3be34ded85f276f462f72", "notes": "测试版：面板服务接口行加上 Emby / Navidrome Subsonic / Audiobookshelf 图标。"}
