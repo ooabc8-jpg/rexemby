@@ -505,8 +505,9 @@ function pruneRegistry(limit = 120000) {
   for (const perUser of Object.values(userData || {})) for (const [id, d] of Object.entries(perUser || {})) if (d.favorite || Number(d.position || 0) > 0) keep.add(id);
   for (const pl of config.playlists || []) for (const id of pl.songIds || []) keep.add(String(id).split('~')[0]);
   const candidates = ids.filter(id => !keep.has(id) && !registry[id].entryId).sort((a, b) => (registry[a].at || 0) - (registry[b].at || 0));
+  let remaining = ids.length;
   let removed = 0;
-  for (const id of candidates) { if (Object.keys(registry).length <= limit) break; delete registry[id]; removed++; }
+  for (const id of candidates) { if (remaining <= limit) break; delete registry[id]; remaining--; removed++; }
   if (removed) { saveRegistry(); console.log('[registry] pruned', removed, 'old items'); }
   return removed;
 }
