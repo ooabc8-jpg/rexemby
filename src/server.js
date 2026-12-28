@@ -6,9 +6,11 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.25';
+const APP_VERSION = '0.7.26';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
+// 测试版通道清单：新版先只发到这里（作者自己切测试版先测），测好再同步到 update.json 推给正式版用户
+const BETA_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update-beta.json';
 const { RexModule, PyModule } = require('./runtime');
 const { safeFetch } = require('./ssrf');
 const { createCatpaw } = require('./catpaw');
@@ -39,7 +41,7 @@ try {
 
 // ---------- 配置 ----------
 const CONFIG_FILE = path.join(DATA, 'config.json');
-let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, moduleTitles: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] }, bundle: { md5Url: '', encUrl: '', decryptUrl: '', state: {} } };
+let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, moduleTitles: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] }, updateChannel: 'stable', bundle: { md5Url: '', encUrl: '', decryptUrl: '', state: {} } };
 try { config = { ...config, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { /* first run */ }
 // 异步合并落盘：同步 writeFileSync+JSON.stringify 大对象会阻塞事件循环，
 // NAS 上浏览/预热时频繁触发会让 /panel、/System/Info/Public 一起超时。
@@ -3620,16 +3622,23 @@ async function absApi(req, res, url, pathname) {
 // ---------- 在线更新（实现见 src/updater.js + src/supervisor.js）----------
 // 更新检查缓存：启动后与每小时后台查一次，面板 state 带上结果，
 // 有新版本时前端在「更多」/「在线更新」上显示小红点，不用手动点检查才知道。
-let updateCheckCache = { hasUpdate: false, latestVersion: null, notes: '', url: '', sha256: '', checkedAt: null };
-let updateChecking = false;
+let updateCheckCache = { hasUpdate: false, latestVersion: null, notes: '', url: '', sha256: '', checkedAt: null, channel: 'stable' };
+let updateChecking = null;
+// 更新通道：stable=正式版（默认，读 update.json），beta=测试版（读 update-beta.json，先行测试）
+function updateChannel() { return config.updateChannel === 'beta' ? 'beta' : 'stable'; }
+function updateManifestUrl() { return updateChannel() === 'beta' ? BETA_UPDATE_MANIFEST_URL : (config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL); }
 async function refreshUpdateCheck() {
-  if (updateChecking) return updateCheckCache;
-  updateChecking = true;
-  try {
-    const r = await updater.checkForUpdate(DEFAULT_UPDATE_MANIFEST_URL, APP_VERSION);
-    updateCheckCache = { hasUpdate: !!r.hasUpdate, latestVersion: r.latestVersion, notes: r.notes || '', url: r.url, sha256: r.sha256 || '', checkedAt: Date.now() };
-    return { ...r, checkedAt: updateCheckCache.checkedAt };
-  } finally { updateChecking = false; }
+  // 已有检查在跑就等它；若期间切了通道，等完再按新通道查一次，不拿旧通道结果充数
+  if (updateChecking) { try { await updateChecking; } catch { /* 下面按当前通道重试 */ } if (updateCheckCache.channel === updateChannel() && updateCheckCache.checkedAt) return updateCheckCache; }
+  const channel = updateChannel();
+  const run = (async () => {
+    const r = await updater.checkForUpdate(updateManifestUrl(), APP_VERSION);
+    // 检查期间切了通道：结果只进缓存并标明通道，面板按通道过滤，不会误报
+    updateCheckCache = { hasUpdate: !!r.hasUpdate, latestVersion: r.latestVersion, notes: r.notes || '', url: r.url, sha256: r.sha256 || '', checkedAt: Date.now(), channel };
+    return { ...r, channel, checkedAt: updateCheckCache.checkedAt };
+  })();
+  updateChecking = run;
+  try { return await run; } finally { if (updateChecking === run) updateChecking = null; }
 }
 // ---------- CK 登录服务扫码登录（面板内） ----------
 // 网易云/QQ/酷狗/咪咕/哔哩哔哩扫码统一走夏恩本地 CK 登录服务（与 RexEmby 同机，
@@ -4053,7 +4062,8 @@ async function panelApi(req, res, url, pathname) {
         enabledModules: Object.keys(modules).filter(id => config.modules[id]?.enabled !== false).length,
         libraryCount: allLibraries().length, itemCount: Object.keys(registry).length,
         cacheCount: cache.size, userCount: config.users.length,
-        updateManifestUrl: config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL,
+        updateManifestUrl: updateManifestUrl(),
+        updateChannel: updateChannel(),
         update: updateCheckCache,
         security: { defaultAdmin: hasDefaultAdmin() },
         pySourcesEnabled: config.pySourcesEnabled !== false,
@@ -4223,6 +4233,21 @@ async function panelApi(req, res, url, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
+  if (pathname === '/api/panel/update-channel' && req.method === 'POST') {
+    const body = await readBody(req);
+    const channel = body.channel === 'beta' ? 'beta' : (body.channel === 'stable' ? 'stable' : null);
+    if (!channel) return sendJson(res, 400, { error: 'channel 只能是 stable 或 beta' });
+    config.updateChannel = channel;
+    saveConfig();
+    // 切通道后旧缓存作废，立即按新通道查一次（查失败不回滚通道选择）
+    updateCheckCache = { hasUpdate: false, latestVersion: null, notes: '', url: '', sha256: '', checkedAt: null, channel };
+    try {
+      const update = await refreshUpdateCheck();
+      return sendJson(res, 200, { ok: true, channel, update });
+    } catch (e) {
+      return sendJson(res, 200, { ok: true, channel, update: null, error: e.message });
+    }
+  }
   if (pathname === '/api/panel/check-update' && req.method === 'POST') {
     try {
       return sendJson(res, 200, await refreshUpdateCheck());

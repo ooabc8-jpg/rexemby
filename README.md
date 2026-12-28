@@ -32,7 +32,7 @@ docker run -d --name rexemby --restart unless-stopped \
   -v ./data:/data ghcr.io/shanelilili/rexemby:latest
 ```
 
-镜像由 GitHub Actions 在推 `main` 时自动构建（linux/amd64 + linux/arm64），也有版本号标签如 `ghcr.io/shanelilili/rexemby:0.7.25`。
+镜像由 GitHub Actions 在推 `main` 时自动构建（linux/amd64 + linux/arm64），也有版本号标签如 `ghcr.io/shanelilili/rexemby:0.7.26`。
 
 ### 方式二：Docker Compose
 
@@ -66,7 +66,7 @@ node src/supervisor.js
 3. 模块包：内置默认包，装上即用——仓库里不放明文模块，xn·Music、番茄畅听、喜马拉雅、播客走内置默认加密包地址，首次启动自动拉取、内存加载，不用填地址、不用授权码；之后每 6 小时自动检查更新，失败保留旧版。听友FM、悦听吧、275听书、猫耳FM 启动时自动从 hub 拉取安装，之后每 6 小时检查更新。想换自己的包或以后上锁，可在「媒体库」页「模块包 → 高级：包地址与授权码配置」里填 bundle.md5 地址、bundle.enc 地址、解密服务地址和授权码（授权码保存后不回显，留空不改，清空地址保存即恢复内置默认），也可以用环境变量 `BUNDLE_MD5_URL` / `BUNDLE_ENC_URL` / `BUNDLE_DECRYPT_URL` / `BUNDLE_TOKEN`，或在 `data/bundle-defaults.json`（建议权限 0600）里写 `{"md5Url":"…","encUrl":"…","decryptUrl":"…","token":"…"}` 预置；优先级：面板填的 > 环境变量/默认文件 > 内置默认包。
 4. 进「模块管理」页：点模块名字可以改名（留空恢复原名）；模块开关、参数（音质、LX 音源链接等）在这里改；页面下方「账号登录」区点平台图标扫码登录网易云 / QQ / 酷狗 / 咪咕 / 哔哩哔哩（需配置本地 CK 登录服务地址和 Key），酷我 / 汽水 / YouTube 走模块登录页，也可以直接粘贴 Cookie。登录成功图标下会显示「已登录」。
 5. 组合建库、缓存清理在「媒体库」页；播放慢、没声音先看「播放诊断」和「日志」。
-6. 更新在「在线更新」页点「检查更新」，有新版点「立即更新」自动完成：更新包带 SHA256 校验（Release 附 `SHA256SUMS`），更新前自动备份被覆盖的文件（只留 3 份），重启后守护脚本轮询 `/healthz`，新版起不来会自动回滚旧版。容器需 `--restart unless-stopped`。
+6. 更新在「在线更新」页点「检查更新」，有新版点「立即更新」自动完成。更新分两个通道，默认「正式版」（读仓库 `update.json`，测好的版本才推送）；切到「测试版」（读 `update-beta.json`）会先收到作者还在测试的新版，可能不稳定，作者自己先切测试版验证、测好再把同一版本同步到正式版清单，正式版用户才看到更新：更新包带 SHA256 校验（Release 附 `SHA256SUMS`），更新前自动备份被覆盖的文件（只留 3 份），重启后守护脚本轮询 `/healthz`，新版起不来会自动回滚旧版。容器需 `--restart unless-stopped`。
 7. 下载缓存、定时备份、歌单导入导出在「媒体库」页；播放统计和续播进度在「播放诊断」页。
 
 Cookie 和登录凭据只存本地 `data/config.json`（0600），面板不回显明文。面板密码与播放账号密码只存 scrypt 哈希（旧明文配置启动时自动迁移）；注意 Subsonic 的 t+s token 鉴权需要明文密码、已停用，客户端请用 p/enc: 方式。播放账号还是默认 `admin/admin` 时，面板概览页会有黄色提醒。

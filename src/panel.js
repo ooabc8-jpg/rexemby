@@ -712,11 +712,15 @@ function paint(anim){
       +'</tbody></table>':'<div class="empty">暂无记录<br>播放一首歌后这里会显示取址耗时</div>')+'</div>';
   }
   if(tab==='update'){
+    const updChannel=o.updateChannel==='beta'?'beta':'stable';
+    const segBtn=(ch,label)=>'<button type="button" onclick="setUpdateChannel(\\''+ch+'\\')" style="flex:1;padding:10px 0;border:0;border-radius:10px;font-size:15px;cursor:pointer;'+(updChannel===ch?'background:var(--panel);color:var(--txt);font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.12)':'background:transparent;color:var(--mut)')+'">'+label+'</button>';
     h+='<div class="card" style="max-width:640px"><h3><span class="bar"></span>在线更新</h3>'
       +'<p class="hint">当前版本 <span class="badge">v'+esc(o.version||'?')+'</span></p>'
+      +'<div style="display:flex;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:4px;max-width:360px;margin:0 0 10px">'+segBtn('stable','正式版')+segBtn('beta','测试版')+'</div>'
+      +'<p class="hint">'+(updChannel==='beta'?'测试版：新版先到这里，作者测好才推正式版；可能不稳定。':'正式版：测好的版本才推送，推荐日常使用。')+'</p>'
       +'<button class="act" style="font-size:17px;padding:15px 34px" onclick="checkUpdate()">检查更新</button>';
     if(UPDERR)h+='<p style="color:var(--bad);margin:16px 0 0">'+esc(UPDERR)+'</p>';
-    const updInfo=UPD||(o.update&&o.update.hasUpdate?{hasUpdate:true,latestVersion:o.update.latestVersion,notes:o.update.notes,url:o.update.url,sha256:o.update.sha256}:null);
+    const updInfo=(UPD&&(!UPD.channel||UPD.channel===updChannel)?UPD:null)||(o.update&&o.update.hasUpdate&&(!o.update.channel||o.update.channel===updChannel)?{hasUpdate:true,latestVersion:o.update.latestVersion,notes:o.update.notes,url:o.update.url,sha256:o.update.sha256}:null);
     if(updInfo){
       if(updInfo.hasUpdate){
         h+='<div style="margin-top:20px;padding:18px;border:1px solid var(--line);border-radius:14px;background:var(--panel2)">'
@@ -851,6 +855,7 @@ async function importPlaylists(){
   const r=await api('/api/panel/playlists/import','POST',{text,name},60000);
   alert(r.error?'导入失败：'+r.error:'导入完成：'+((r.names&&r.names.length)?r.names.join('、')+'，':'')+'新增 '+r.songs+' 首');render();
 }
+async function setUpdateChannel(ch){UPD=null;UPDERR='';try{const r=await api('/api/panel/update-channel','POST',{channel:ch},25000);if(r.error&&!r.ok)UPDERR='切换失败：'+r.error;else if(r.update)UPD=r.update;else if(r.error)UPDERR='检查失败：'+r.error}catch(e){UPDERR='切换失败：连不上服务'}render(true)}
 async function checkUpdate(){UPD=null;UPDERR='';try{const r=await api('/api/panel/check-update','POST',{});if(r.error)UPDERR='检查失败：'+r.error;else UPD=r}catch(e){UPDERR='检查失败：连不上更新源'}render()}
 async function doUpdateUrl(url,sha256,version){if(!url)return alert('没有更新包地址');if(!confirm('确定更新？服务会重启十几秒，失败会自动回滚'))return;try{const r=await api('/api/panel/update','POST',{url,sha256,version});if(r.error)return alert('更新失败：'+r.error);alert('已更新 '+r.updated.join('、')+'，服务重启中，十几秒后刷新页面')}catch(e){alert('更新请求失败，服务可能已在重启，稍等刷新')}}
 async function togglePySources(el){try{const r=await api('/api/panel/py-toggle','POST',{enabled:el.checked});if(r.error)alert(r.error)}catch(e){alert('切换失败')}render()}

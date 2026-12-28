@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.26
+
+- 新增测试版更新通道：面板「在线更新」页可切换正式版 / 测试版（默认正式版，选择存 `data/config.json` 的 `updateChannel`）。正式版读仓库 `update.json`，测试版读新建的 `update-beta.json`（初始指向 v0.7.25）。发新版时先只更新 `update-beta.json` + Release，作者自己切测试版测好后，再把同一版本同步到 `update.json`，正式版用户才收到更新提示（小红点也按所选通道判断）；切通道会立即按新通道重新检查。旧的自定义 `updateManifestUrl` 仍作为正式版清单地址生效。
+
 ## v0.7.25
 
 - 合并 PR #2（同表哥 SHORTDRAMA_FAKEMBY 模式）：`src/server.js` 恢复 `BUILTIN_BUNDLE` 内置默认加密包地址，无授权码、装上即用，首次启动自动拉取 xn·Music、番茄畅听、喜马拉雅、播客并内存加载。`BUNDLE_MD5_URL` / `BUNDLE_ENC_URL` / `BUNDLE_DECRYPT_URL` / `BUNDLE_TOKEN`、`data/bundle-defaults.json` 与面板自定义配置保留为可选项（面板 > 环境变量/默认文件 > 内置默认），以后想换包或上锁不用改代码。
