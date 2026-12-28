@@ -626,7 +626,7 @@ function paint(anim){
     const cbSubCls=cbErrCached?'ghost':'act';
     h+='<div class="seclabel">猫源视频（CatPawOpen）</div><div class="group">'
       +'<div class="card xcard'+(cb.configured?'':' open')+'"><h3 onclick="toggleCardHead(this)">'+rowIcon('#5856D6',RI.pkg)+'<span class="htx"><span>整包订阅（.md5 / index.js）</span><span class="cardsub">'+(cb.configured?(esc(cb.md5Short||'')+' · '+(cb.loadedCount||0)+' / '+(cb.siteCount||0)+' 站'):'粘贴 index.js.md5 整包链接，自动校验 MD5 并更新')+'</span></span><span class="pycap '+cbS[0]+'">'+cbS[1]+'</span></h3>'
-      +'<p class="hint">和墨白一样直接贴整包订阅链接：支持 …/dist/index.js.md5 或 …/dist/index.js。自动下载并校验 MD5、拉取 sources 源清单（逐个校验 revision），整包跑在独立子进程、只监听 127.0.0.1，每 6 小时自动比对更新；站点在 Emby 里各是一个「猫源 · 名称」视频库。</p>'
+      +'<p class="hint">直接贴整包订阅链接：支持 …/dist/index.js.md5 或 …/dist/index.js。自动下载并校验 MD5、拉取 sources 源清单（逐个校验 revision），整包跑在独立子进程、只监听 127.0.0.1，每 6 小时自动比对更新；站点在 Emby 里各是一个「猫源 · 名称」视频库。</p>'
       +'<label class="fl">整包订阅链接（.md5 或 index.js）</label><input id="catburl" type="text" placeholder="https://raw.githubusercontent.com/woleigedouer/CatPawOpen/main/dist/index.js.md5" value="'+esc(cb.url||'')+'">'
       +'<div class="btnrow"><button class="'+cbSubCls+'" id="catbsubbtn" onclick="subscribeCatBundle()">'+cbSubLabel+'</button>'
       +(cbErrCached?'<button class="act" onclick="restartCatBundle()">重试启动（不重下）</button>':'')
@@ -636,7 +636,7 @@ function paint(anim){
     const catbCfgOff=cb.running?'':(!cb.configured?'先订阅并启用整包，才能打开配置中心':cb.status==='disabled'?'整包已停用：先在下方打开「启用整包」开关':cb.status==='error'?'整包异常：先看错误提示或点「重启」':(cb.status==='updating'||cb.status==='starting')?'整包正在更新 / 启动，稍等几秒再试':cb.status==='stopped'?'整包已停止：点「重启」或打开启用开关':'整包未运行');
     h+='<div class="subsec catbcfg"><div class="st">配置中心</div><p class="hint">网盘扫码 / Cookie（夸克、UC、115、阿里、百度、迅雷等）、TG、弹幕、站源参数；通过面板登录保护访问，不额外暴露端口。</p>'
       +'<div class="catbcfgrow">'
-      +(cb.running?'<a class="catbopen" href="/api/panel/catpaw-bundle/ui/" target="_blank" rel="noopener">打开配置中心</a><small class="catbcfgnote">新标签页打开 · 需保持本面板已登录</small>':'<span class="catbopen off" aria-disabled="true">打开配置中心</span><small class="catbcfgoff">'+esc(catbCfgOff)+'</small>')
+      +(cb.running?'<a class="catbopen" href="/api/panel/catpaw-bundle/ui/'+(lsGet()?'?t='+encodeURIComponent(lsGet()):'')+'" target="_blank" rel="noopener">打开配置中心</a><small class="catbcfgnote">新标签页打开 · 受面板登录保护</small>':'<span class="catbopen off" aria-disabled="true">打开配置中心</span><small class="catbcfgoff">'+esc(catbCfgOff)+'</small>')
       +'</div></div>';
     if(cb.configured){
       h+='<div class="subsec"><div class="st">整包状态</div>'

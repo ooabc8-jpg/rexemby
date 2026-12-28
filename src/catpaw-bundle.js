@@ -1,5 +1,5 @@
 'use strict';
-// CatPawOpen 整包订阅（MorePlay 式「整包 .md5 链接订阅」）：
+// CatPawOpen 整包订阅（整包 .md5 链接订阅）：
 //
 //   1. 订阅：接受 …/dist/index.js.md5 或 …/dist/index.js，自动推导同名 index.js / index.js.md5、
 //      index.config.js(.md5)，以及仓库的 sources/index.json（…/main/sources/index.json）；

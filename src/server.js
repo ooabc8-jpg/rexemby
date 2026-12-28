@@ -4052,6 +4052,20 @@ async function panelApi(req, res, url, pathname) {
     res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': `panel=${v}; Path=/; HttpOnly; SameSite=Lax` });
     return res.end(JSON.stringify({ ok: true, token: v }));
   }
+  // 手机浏览器新开标签页打开配置中心时可能只带了 localStorage token 而没带 Cookie：
+  // 允许用 ?t=<panelToken> 换取 HttpOnly Cookie 并 302 去掉地址栏里的令牌。
+  if (req.method === 'GET' && (pathname === '/api/panel/catpaw-bundle/ui' || pathname === '/api/panel/catpaw-bundle/ui/')) {
+    const qt = url.searchParams.get('t') || '';
+    const expected = crypto.createHmac('sha256', TOKEN_SECRET).update('panel').digest('hex').slice(0, 32);
+    if (qt && safeEqual(qt, expected)) {
+      res.writeHead(302, {
+        location: '/api/panel/catpaw-bundle/ui/',
+        'set-cookie': `panel=${expected}; Path=/; HttpOnly; SameSite=Lax`,
+        'cache-control': 'no-store',
+      });
+      return res.end();
+    }
+  }
   if (!panelAuthed(req)) return sendJson(res, 401, { error: 'unauthorized' });
   // 猫源整包配置中心反向代理（/api/panel/catpaw-bundle/ui/... 与 /api/panel/catpaw-bundle/full-config）：
   // 上面这一行已经对每个请求（GET/POST/PUT/DELETE…）校验过面板登录 Cookie / X-Panel-Token，未登录一律 401。
