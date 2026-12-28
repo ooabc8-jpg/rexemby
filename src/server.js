@@ -12,6 +12,7 @@ const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlI
 const { RexModule, PyModule } = require('./runtime');
 const { safeFetch } = require('./ssrf');
 const { createCatpaw } = require('./catpaw');
+const { createCatpawBundle } = require('./catpaw-bundle');
 const { createCache } = require('./cache');
 const updater = require('./updater');
 const { panelHtml } = require('./panel');
@@ -61,9 +62,10 @@ function makeSaver(file, getObj, opts = {}) {
   };
 }
 const saveConfig = makeSaver(CONFIG_FILE, () => config, { pretty: true, mode: 0o600 });
-// ---------- 猫源（CatPawOpen 单文件 JS 视频源）----------
+// ---------- 猫源（CatPawOpen 单文件 JS 视频源 + 整包 .md5 订阅）----------
 config.catpaw ||= { sources: [] };
-const catpaw = createCatpaw({ dataDir: DATA, rootDir: ROOT, safeFetch, getConfig: () => config, saveConfig, log: (...a) => console.log('[catpaw]', ...a) });
+const catpawBundle = createCatpawBundle({ dataDir: DATA, rootDir: ROOT, safeFetch, log: (...a) => console.log('[catpaw-bundle]', ...a) });
+const catpaw = createCatpaw({ dataDir: DATA, rootDir: ROOT, safeFetch, getConfig: () => config, saveConfig, log: (...a) => console.log('[catpaw]', ...a), bundle: catpawBundle });
 // 面板密码只存 scrypt 哈希；旧明文配置启动时自动迁移
 let panelPasswordHash = '';
 if (process.env.PANEL_PASSWORD) {
@@ -413,8 +415,8 @@ function allLibraries() {
   }));
   const base = baseLibraries();
   const baseModuleIds = new Set(base.flatMap(l => l.moduleIds));
-  // 猫源视频库：每个启用的猫源一个 movies 库（库根是源 /home 的分类）
-  const catLibs = catpaw.enabledSources().map(s => ({ id: 'lib-cat-' + s.key, name: '猫源 · ' + (s.name || s.key), collectionType: 'movies', moduleIds: [], catpaw: true, catpawKey: s.key }));
+  // 猫源视频库：每个启用的猫源（单源或整包站点）一个 movies 库（库根是源 /home 的分类）
+  const catLibs = catpaw.enabledSources().map(s => ({ id: s.libId || ('lib-cat-' + s.key), name: '猫源 · ' + (s.name || s.key), collectionType: 'movies', moduleIds: [], catpaw: true, catpawKey: s.key }));
   return [...base, ...combos, ...customs, ...bundleLibs.filter(l => !baseModuleIds.has(l.moduleIds[0])), ...catLibs];
 }
 
@@ -1698,6 +1700,20 @@ async function catSearchItems(key, keyword, userId, serverUrl, token) {
     return r.list.map(rec => catItemToEmby(rec, userId, serverUrl, token)).filter(Boolean);
   } catch (e) { console.error('[catpaw] search failed', key, e.message); return []; }
 }
+// 限并发小工具：整包订阅后可能有几十个猫源库，全局搜索有限并发跑完
+async function mapLimit(list, limit, fn) {
+  const out = new Array(list.length);
+  let idx = 0;
+  const n = Math.min(Math.max(1, limit), Math.max(1, list.length));
+  await Promise.all(Array.from({ length: n }, async () => {
+    for (;;) {
+      const i = idx++;
+      if (i >= list.length) return;
+      out[i] = await fn(list[i], i);
+    }
+  }));
+  return out;
+}
 async function catCategoryItems(classRec, ctx) {
   const { start = 0, limit = 200, userId, serverUrl, token } = ctx;
   const first = await catpaw.category(classRec.key, classRec.typeId, 1);
@@ -1950,9 +1966,15 @@ const server = http.createServer(async (req, res) => {
       let catPaged = false, catTotal = 0, catBranch = false;
       if (searchTerm) {
         const libs = lib ? [lib] : allLibraries();
+        const catLibs = [];
         for (const l of libs) {
-          if (l.catpaw) items.push(...await catSearchItems(l.catpawKey, searchTerm, user.id, serverUrl, token));
-          else items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
+          if (l.catpaw) { catLibs.push(l); continue; }
+          items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
+        }
+        // 整包可能带几十个站：猫源搜索限并发 6 同时跑，避免串行卡几分钟
+        if (catLibs.length) {
+          const found = await mapLimit(catLibs, 6, l => catSearchItems(l.catpawKey, searchTerm, user.id, serverUrl, token));
+          for (const r of found) items.push(...r);
         }
       } else if (lib && lib.catpaw) {
         catBranch = true;
@@ -1980,7 +2002,7 @@ const server = http.createServer(async (req, res) => {
           try { items = await catChildrenItems(catRec, { userId: user.id, serverUrl, token }); }
           catch (e) { console.error('[catpaw] children failed', catRec.id, e.message); }
         }
-      } else if (parentId.startsWith('lib-cat-')) {
+      } else if (parentId.startsWith('lib-cat-') || parentId.startsWith('lib-catb-')) {
         catBranch = true; // 猫源已停用/删除，旧库 id 返回空
       } else if (!parentId) {
         items = allLibraries().map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ImageTags: {}, UserData: {} }));
@@ -2082,15 +2104,17 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/Search/Hints') {
       const term = url.searchParams.get('SearchTerm') || '';
       const hints = [];
+      const catLibs = [];
       for (const lib of allLibraries()) {
-        if (lib.catpaw) {
-          for (const item of await catSearchItems(lib.catpawKey, term, user.id, serverUrl, token)) {
-            hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Video', ProductionYear: item.ProductionYear });
-          }
-          continue;
-        }
+        if (lib.catpaw) { catLibs.push(lib); continue; }
         for (const item of await searchItems(lib, term, user.id, serverUrl, token)) {
           hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Audio', ProductionYear: item.ProductionYear });
+        }
+      }
+      if (catLibs.length) {
+        const found = await mapLimit(catLibs, 6, l => catSearchItems(l.catpawKey, term, user.id, serverUrl, token));
+        for (const item of found.flat()) {
+          hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Video', ProductionYear: item.ProductionYear });
         }
       }
       return sendJson(res, 200, { SearchHints: hints.slice(0, 50), TotalRecordCount: hints.length });
@@ -4039,6 +4063,7 @@ async function panelApi(req, res, url, pathname) {
         .map(e => ({ moduleId: mid, moduleTitle: mod.metadata.title, entryId: e.id, title: e.title, contentType: mod.metadata.contentType || '' }))),
       combos: config.comboLibraries || [],
       catpaw: catpaw.panelState(),
+      catpawBundle: catpawBundle.panelState(),
       cache: cacheInfo(),
       preload: { enabled: config.preloadNext !== false, triggered: preloadStats.triggered, hits: preloadStats.hits, last: preloadStats.last },
       downloads: downloadInfo(),
@@ -4523,11 +4548,76 @@ async function panelApi(req, res, url, pathname) {
     try { const source = await catpaw.reloadSource(String(body.key || ''), { refetch: !!body.refetch }); return sendJson(res, 200, { ok: true, source }); }
     catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
   }
+  if (pathname === '/api/panel/catpaw-bundle/subscribe' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      await catpawBundle.subscribe(String(body.url || ''));
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
+    } catch (e) {
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+    }
+  }
+  if (pathname === '/api/panel/catpaw-bundle/check' && req.method === 'POST') {
+    try {
+      const result = await catpawBundle.checkUpdate();
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ...result, ok: result.ok !== false, bundle: catpawBundle.panelState() });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+    }
+  }
+  if (pathname === '/api/panel/catpaw-bundle/toggle' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      await catpawBundle.setEnabled(body.enabled !== false);
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
+    } catch (e) {
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+    }
+  }
+  if (pathname === '/api/panel/catpaw-bundle/restart' && req.method === 'POST') {
+    try {
+      await catpawBundle.restart();
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
+    } catch (e) {
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+    }
+  }
+  if (pathname === '/api/panel/catpaw-bundle/remove' && req.method === 'POST') {
+    try {
+      await catpawBundle.remove();
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+    }
+  }
+  if (pathname === '/api/panel/catpaw-bundle/site' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      await catpawBundle.setSiteEnabled(String(body.key || ''), body.enabled !== false);
+      catpaw.clearBundleCaches();
+      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+    }
+  }
   return sendJson(res, 404, { error: 'not found' });
 }
 server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); setTimeout(() => { const p = updater.readPending(DATA); if (p && (!p.targetVersion || p.targetVersion === APP_VERSION)) updater.clearPending(DATA); }, 15000).unref?.(); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.();
   // 猫源：启动后加载启用的猫源（导入源码并跑 /init）；猫源本身出错不能带崩主服务
   setTimeout(() => { catpaw.loadAll().catch(() => {}); }, 800).unref?.();
+  // 猫源整包订阅：已配置且启用时才从本地文件拉起子进程（不联网），未订阅时零开销；
+  // 启动 60 秒后与每 6 小时后台比对 MD5 / 源仓清单，有变化自动更新（失败回滚旧版）
+  setTimeout(() => { catpawBundle.init().then(() => catpaw.clearBundleCaches()).catch(e => console.error('[catpaw-bundle] init 失败', e && e.message)); }, 600).unref?.();
+  setTimeout(() => { catpawBundle.autoCheckUpdate().then(r => { if (r && r.updated) catpaw.clearBundleCaches(); }).catch(() => {}); }, 60 * 1000).unref?.();
+  setInterval(() => { catpawBundle.autoCheckUpdate().then(r => { if (r && r.updated) catpaw.clearBundleCaches(); }).catch(() => {}); }, 6 * 3600 * 1000).unref?.();
   // ABS 书单后台预热：冷启动首进 personalized 不等各平台入口现拉（超时整排报错）
   // 授权加密包：启动先拉（xiaen 模块靠它加载），拉完再预热 ABS 书单；每 6 小时检查
   setTimeout(async () => { await ensureHubModules().catch(() => {}); await checkBundleUpdate().catch(() => {});
@@ -4543,11 +4633,18 @@ server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST
   setTimeout(() => checkAllPyHealth().catch(() => {}), 20000).unref?.();
   setInterval(() => checkAllPyHealth().catch(() => {}), 24 * 3600 * 1000).unref?.();
 });
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
+let shuttingDown = false;
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log('[rexemby] ' + sig + ', shutting down');
   catpaw.flush().catch(() => {});
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 5000).unref?.();
+  try { server.close(); } catch { /* ignore */ }
+  // 先停整包子进程（正常 stop()，超时 SIGKILL），确保不留在后台占端口/内存，再退出
+  await Promise.race([catpawBundle.stop().catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
+  process.exit(0);
 });
+// 主进程退出兜底：同步杀掉整包子进程，确保不留孤儿（子进程也监听 IPC disconnect 会自行退出）
+process.on('exit', () => { try { catpawBundle.killSync(); } catch { /* ignore */ } });
 // 猫源等第三方源码里散落的 Promise 拒绝不能把主进程带崩（只记日志）
 process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', (e && e.stack) || e); });

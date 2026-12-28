@@ -189,6 +189,12 @@ function createCatpaw(opts = {}) {
   const getConfig = opts.getConfig || (() => ({}));
   const saveConfig = opts.saveConfig || (() => {});
   const safeFetch = opts.safeFetch || globalThis.fetch;
+  // 整包订阅（CatPawOpen .md5）：由 src/catpaw-bundle.js 管理子进程；这里把整包站点当作特殊 key「catb-<siteKey>」
+  // 接进同一套条目 / 分类 / 详情 / 取址逻辑，库 id 用 lib-catb-<siteKey> 与单源 lib-cat-<key> 区分。
+  const bundle = opts.bundle || null;
+  const BUNDLE_PREFIX = 'catb-';
+  const isBundleKey = key => typeof key === 'string' && key.startsWith(BUNDLE_PREFIX);
+  const libIdOf = key => isBundleKey(key) ? 'lib-catb-' + key.slice(BUNDLE_PREFIX.length) : 'lib-cat-' + key;
   const log = opts.log || ((...a) => console.log('[catpaw]', ...a));
   const timeoutMs = Math.max(3000, Number(opts.timeoutMs || process.env.CATPAW_TIMEOUT_MS || 25000) || 25000);
   const dir = path.join(dataDir, 'catpaw');
@@ -486,6 +492,19 @@ function createCatpaw(opts = {}) {
   }
 
   async function callSource(key, route, body, callOpts = {}) {
+    if (isBundleKey(key)) {
+      if (!bundle) throw new CatpawError('整包订阅未启用', 'error');
+      const siteKey = key.slice(BUNDLE_PREFIX.length);
+      const ms = Math.max(1000, Number(callOpts.timeoutMs || timeoutMs));
+      try {
+        const value = await withTimeout(bundle.callSite(siteKey, 3, String(route).replace(/^\//, ''), body, { timeoutMs: ms }), ms + 500, route);
+        return value;
+      } catch (e) {
+        const msg = String((e && e.message) || e).slice(0, 300);
+        log(key, route, '失败:', msg);
+        throw e instanceof CatpawError ? e : new CatpawError(msg, 'error');
+      }
+    }
     const entry = entryOf(key);
     if (!entry) throw new CatpawError('猫源不存在：' + key, 'not_found');
     if (entry.enabled === false) throw new CatpawError('猫源已停用：' + (entry.name || key), 'disabled');
@@ -524,6 +543,11 @@ function createCatpaw(opts = {}) {
     for (const k of [...routeCache.keys()]) if (k.split('|').includes(key)) routeCache.delete(k);
     for (const [id, v] of [...playCache.entries()]) if (v.value && v.value.key === key) playCache.delete(id);
   }
+  // 整包更新 / 启停 / 移除后清掉 catb-* 的路由与取址缓存
+  function clearBundleCaches() {
+    for (const k of [...routeCache.keys()]) if (k.split('|').some(part => isBundleKey(part))) routeCache.delete(k);
+    for (const [id, v] of [...playCache.entries()]) if (v.value && isBundleKey(v.value.key)) playCache.delete(id);
+  }
 
   // ---------- 管理 ----------
   async function fetchSourceText(url) {
@@ -561,10 +585,16 @@ function createCatpaw(opts = {}) {
   }
   function panelState() { return cfg().sources.map(instState); }
   function enabledSources() {
-    return cfg().sources
+    const local = cfg().sources
       .filter(s => s.enabled !== false)
       .filter(s => { const i = instances.get(s.key); return !i || i.status !== 'incompatible'; })
       .map(s => ({ key: s.key, name: s.name || (instances.get(s.key)?.meta?.name) || s.key, url: s.url || '' }));
+    const bundled = bundle && typeof bundle.enabledSites === 'function' ? bundle.enabledSites() : [];
+    const bundleSources = bundled.map(s => {
+      const key = BUNDLE_PREFIX + s.key;
+      return { key, name: s.name || s.key, url: '', bundle: true, libId: libIdOf(key) };
+    });
+    return [...local, ...bundleSources];
   }
 
   async function addSource({ url, source } = {}) {
@@ -664,7 +694,7 @@ function createCatpaw(opts = {}) {
       if (!tid) continue;
       const name = cleanText(c.type_name ?? c.typeName ?? c.name ?? tid) || tid;
       const id = catId('class|' + key + '|' + tid);
-      out.push(upsertItem(id, { kind: 'class', key, typeId: tid, name, parentId: 'lib-cat-' + key }));
+      out.push(upsertItem(id, { kind: 'class', key, typeId: tid, name, parentId: libIdOf(key) }));
     }
     return out;
   }
@@ -690,9 +720,9 @@ function createCatpaw(opts = {}) {
     const kw = String(wd || '').trim();
     if (!kw) return { list: [], total: 0, limit: 0 };
     const p = Math.max(1, Math.floor(Number(page) || 1));
-    const res = await cachedValue('search|' + key + '|' + kw + '|' + p, LIST_TTL, () => callSource(key, '/search', { wd: kw, keyword: kw, page: p }));
+    const res = await cachedValue('search|' + key + '|' + kw + '|' + p, LIST_TTL, () => callSource(key, '/search', { wd: kw, keyword: kw, page: p }, isBundleKey(key) ? { timeoutMs: 8000 } : {}));
     const list = Array.isArray(res?.list) ? res.list : [];
-    const parentId = 'lib-cat-' + key;
+    const parentId = libIdOf(key);
     const out = [];
     for (const v of list) {
       const m = mapListVod(v);
@@ -837,7 +867,7 @@ function createCatpaw(opts = {}) {
     getItem: id => items[id] || null,
     getItems: ids => (ids || []).map(id => items[id]).filter(Boolean),
     seasonsOf, episodesOf,
-    clearCachesForKey, clearPlayCache: () => playCache.clear(), flush,
+    clearCachesForKey, clearBundleCaches, clearPlayCache: () => playCache.clear(), flush,
     _items: () => items,
   };
 }
