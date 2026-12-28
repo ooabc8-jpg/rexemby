@@ -254,6 +254,35 @@ details.bdadv{margin-top:18px}details.bdadv summary{cursor:pointer;color:var(--m
   .seccard.open .secform{display:block}
   table{display:block;overflow-x:auto}
 }
+.catrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid #eef0f6}
+.catrow:last-child{border-bottom:0}
+.catrow .catmeta{min-width:0;flex:1 1 150px}
+.catrow .catmeta b{display:block;font-size:14px;word-break:break-word}
+.catrow .catmeta small{display:block;color:var(--mut);font-size:12px;line-height:1.5;word-break:break-all}
+.catrow .catmeta small.err{color:var(--bad)}
+.catbtns{display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex:0 1 auto}
+.catbtns button{margin:0;padding:7px 12px;font-size:12.5px;border-radius:10px;white-space:nowrap}
+.catbtns .ghost{margin:0}
+.catbsites{margin-top:10px;border-top:.5px solid var(--line);padding-top:8px}
+.catbsites>summary{cursor:pointer;color:#007AFF;font-size:13.5px;padding:4px 0;list-style:none;font-weight:500}
+.catbsites>summary::-webkit-details-marker{display:none}
+.catbsites>summary::after{content:" ▾";color:#C7C7CC;font-size:12px}
+.catbsites[open]>summary::after{content:" ▴"}
+.catbsites .catrow{padding:8px 0}
+.catbstat{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:8px 0 4px}
+.catbstat>div{background:#F7F7FA;border-radius:12px;padding:9px 11px;min-width:0}
+.catbstat small{display:block;color:var(--mut);font-size:11.5px;margin-bottom:2px}
+.catbstat b{display:block;font-size:13px;font-weight:600;word-break:break-all}
+.catbwarn{color:#B25E00;font-size:12.5px;margin:6px 0 0;line-height:1.5;word-break:break-word}
+.catberr{color:var(--bad);font-size:12.5px;margin:6px 0 0;line-height:1.5;word-break:break-word}
+.catbcfg .hint{margin:4px 0 0}
+.catbcfgrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+.catbopen{padding:11px 24px;border-radius:12px;font-size:14.5px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;white-space:nowrap;font-family:inherit}
+a.catbopen{background:var(--grad);color:#fff;cursor:pointer;transition:.18s}a.catbopen:hover{transform:translateY(-1px)}
+.catbopen.off{background:#E5E5EA;color:var(--mut);cursor:not-allowed}
+.catbcfgnote{color:var(--mut);font-size:12px;line-height:1.5}
+.catbcfgoff{color:#B25E00;font-size:12.5px;line-height:1.5;word-break:break-word}
+@media(max-width:820px){.catbcfgrow{gap:10px}.catbopen{padding:9px 14px;font-size:13.5px}.catbcfgnote{flex:1 1 100%}}
 </style></head><body>
 <div id="app"><div class="loginwrap"><p style="color:var(--mut)">加载中…</p></div></div>
 <script>setTimeout(function(){var a=document.getElementById('app');if(a&&a.textContent.indexOf('加载中')>=0){a.innerHTML='<div class="loginwrap"><div class="logincard"><h1>RexEmby 管理台</h1><p>加载超时，服务可能没响应或页面脚本出错。</p><button class="act" onclick="location.reload()">重新加载</button></div></div>'}},10000);</script>
@@ -577,6 +606,51 @@ function paint(anim){
       +'<label class="fl">歌单文件（JSON / M3U）</label><input id="plfile" type="file" accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl">'
       +'<label class="fl">或粘贴导出内容</label><textarea id="pltext" rows="5" placeholder="粘贴 JSON 或 M3U…"></textarea>'
       +'<div class="btnrow"><button class="act" onclick="importPlaylists()">导入歌单</button></div></div></div></div>';
+    const cb=S.catpawBundle||{};
+    const cbST={running:['ok','● 运行中'],updating:['deg','● 更新中'],checking:['deg','● 检查中'],disabled:['none','● 已停用'],stopped:['none','● 已停止'],error:['bad','● 异常'],unconfigured:['none','● 未订阅']};
+    const cbS=cbST[cb.status]||cbST.unconfigured;
+    h+='<div class="seclabel">猫源视频（CatPawOpen）</div><div class="group">'
+      +'<div class="card xcard'+(cb.configured?'':' open')+'"><h3 onclick="toggleCardHead(this)">'+rowIcon('#5856D6',RI.pkg)+'<span class="htx"><span>整包订阅（.md5 / index.js）</span><span class="cardsub">'+(cb.configured?(esc(cb.md5Short||'')+' · '+(cb.loadedCount||0)+' / '+(cb.siteCount||0)+' 站'):'粘贴 index.js.md5 整包链接，自动校验 MD5 并更新')+'</span></span><span class="pycap '+cbS[0]+'">'+cbS[1]+'</span></h3>'
+      +'<p class="hint">和墨白一样直接贴整包订阅链接：支持 …/dist/index.js.md5 或 …/dist/index.js。自动下载并校验 MD5、拉取 sources 源清单（逐个校验 revision），整包跑在独立子进程、只监听 127.0.0.1，每 6 小时自动比对更新；站点在 Emby 里各是一个「猫源 · 名称」视频库。</p>'
+      +'<label class="fl">整包订阅链接（.md5 或 index.js）</label><input id="catburl" type="text" placeholder="https://raw.githubusercontent.com/woleigedouer/CatPawOpen/main/dist/index.js.md5" value="'+esc(cb.url||'')+'">'
+      +'<div class="btnrow"><button class="act" id="catbsubbtn" onclick="subscribeCatBundle()">'+(cb.configured?'订阅 / 更新':'订阅')+'</button>'
+      +(cb.configured?'<button class="ghost" onclick="checkCatBundle()">检查更新</button><button class="ghost" onclick="restartCatBundle()">重启</button><button class="danger" onclick="removeCatBundle()">移除</button>':'')+'</div>';
+    const catbCfgOff=cb.running?'':(!cb.configured?'先订阅并启用整包，才能打开配置中心':cb.status==='disabled'?'整包已停用：先在下方打开「启用整包」开关':cb.status==='error'?'整包异常：先看错误提示或点「重启」':(cb.status==='updating'||cb.status==='starting')?'整包正在更新 / 启动，稍等几秒再试':cb.status==='stopped'?'整包已停止：点「重启」或打开启用开关':'整包未运行');
+    h+='<div class="subsec catbcfg"><div class="st">配置中心</div><p class="hint">网盘扫码 / Cookie（夸克、UC、115、阿里、百度、迅雷等）、TG、弹幕、站源参数；通过面板登录保护访问，不额外暴露端口。</p>'
+      +'<div class="catbcfgrow">'
+      +(cb.running?'<a class="catbopen" href="/api/panel/catpaw-bundle/ui/" target="_blank" rel="noopener">打开配置中心</a><small class="catbcfgnote">新标签页打开 · 需保持本面板已登录</small>':'<span class="catbopen off" aria-disabled="true">打开配置中心</span><small class="catbcfgoff">'+esc(catbCfgOff)+'</small>')
+      +'</div></div>';
+    if(cb.configured){
+      h+='<div class="subsec"><div class="st">整包状态</div>'
+        +'<div class="irow"><div class="itx"><b>启用整包</b><small>关闭会停止子进程并隐藏全部整包视频库；未订阅时完全不启动</small></div><label class="switch"><input type="checkbox"'+(cb.enabled?' checked':'')+' onchange="toggleCatBundle(this.checked)"><i></i></label></div>'
+        +'<div class="catbstat">'
+        +'<div><small>运行状态</small><b>'+cbS[1].replace('● ','')+(cb.port?' · 127.0.0.1:'+cb.port:'')+'</b></div>'
+        +'<div><small>MD5</small><b class="mono">'+esc(cb.md5Short||'—')+'</b></div>'
+        +'<div><small>视频站点</small><b>'+(cb.loadedCount||0)+' / '+(cb.siteCount||0)+' 已启用加载</b></div>'
+        +'<div><small>上次检查</small><b>'+(cb.lastCheckAt?new Date(cb.lastCheckAt).toLocaleString():'—')+'</b></div>'
+        +'<div><small>上次更新</small><b>'+(cb.lastUpdateAt?new Date(cb.lastUpdateAt).toLocaleString():'—')+'</b></div>'
+        +'<div><small>自动检查</small><b>每 '+(cb.updateIntervalHours||6)+' 小时</b></div>'
+        +'</div>'
+        +(cb.lastError?'<p class="catberr">'+esc(cb.lastError)+'</p>':'')
+        +((cb.warnings||[]).length?'<p class="catbwarn">源下载告警（'+cb.warnings.length+'）：'+esc(cb.warnings.slice(0,3).join('；'))+'</p>':'')
+        +'</div>';
+      if((cb.sites||[]).length){
+        h+='<details class="catbsites"><summary>站点列表（'+cb.sites.length+' 个，可单独启停）</summary>'+cb.sites.map(function(site){
+          const on=site.loaded&&site.enabled;
+          const cap=site.loaded?(site.enabled?'ok':'none'):'bad';
+          const txt=site.loaded?(site.enabled?'● 启用':'● 停用'):'● 未加载';
+          return '<div class="catrow"><div class="catmeta"><b>'+esc(site.name||site.key)+' <span class="pycap '+cap+'">'+txt+'</span></b><small>'+esc(site.key)+(site.filename?' · '+esc(site.filename):'')+'</small></div><div class="catbtns"><label class="switch" title="启用 / 停用该站"><input type="checkbox" data-k="'+esc(site.key)+'"'+(on?' checked':'')+' onchange="toggleCatBundleSite(this.dataset.k,this.checked)"><i></i></label></div></div>';
+        }).join('')+'</details>';
+      }
+    }
+    h+='</div>'
+      +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#FF2D55',RI.pkg)+'<span class="htx"><span>猫源视频（单源）</span><span class="cardsub">'+((S.catpaw||[]).filter(c=>c.enabled).length)+' / '+((S.catpaw||[]).length)+' 已启用 · Emby 视频库</span></span></h3>'
+      +'<p class="hint">添加 CatPawOpen 单文件 JS 源（原始地址或粘贴源码）。启用的猫源会在 Emby 里显示为「猫源 · 名称」视频库：库 → 分类 → 影片/剧集 → 选集 → 播放（m3u8 由服务端代理改写）。依赖 @catpaw/* 私有包的网盘源暂不支持。</p>'
+      +'<label class="fl">源地址（raw JS 链接）</label><input id="caturl" type="text" placeholder="https://raw.githubusercontent.com/.../金牌.js">'
+      +'<label class="fl">或粘贴源码（填了地址可不填）</label><textarea id="catsrc" rows="4" placeholder="粘贴 CatPawOpen 单源 JS 源码…"></textarea>'
+      +'<button class="act" onclick="addCatSource()">＋ 添加猫源</button>'
+      +((S.catpaw||[]).length?'<div class="subsec"><div class="st">已添加的猫源</div>'+S.catpaw.map(catRowHtml).join('')+'</div>':'<div class="empty">还没有添加猫源</div>')
+      +'</div></div>';
     h+='<div class="seclabel">组合建库</div><div class="group">'
       +'<div class="card xcard"><h3 onclick="toggleCardHead(this)">'+rowIcon('#007AFF',RI.combo)+'<span class="htx"><span>组合建库</span><span class="cardsub">多选入口拼一个库</span></span></h3><p class="hint">像 Rex 模块一样自由组合：多选模块入口（可跨模块），起名创建，组合库会在 Emby / Subsonic / Audiobookshelf 里作为独立库出现。</p>'
       +'<label class="fl">库名</label><input id="comboname" type="text" placeholder="例如：我的精选">'
@@ -702,6 +776,43 @@ async function sendSmsCode(){const phone=document.getElementById('smsphone').val
 async function smsLogin(id){const phone=document.getElementById('smsphone').value.trim();const code=document.getElementById('smscode').value.trim();const m=document.getElementById('smsmsg');m.textContent='正在登录…';try{const r=await api('/api/panel/netease-sms/login','POST',{id,phone,code},20000);if(r.error){m.textContent=r.error;return}closeQr();alert(r.message||'网易云登录成功');render()}catch(e){m.textContent='登录失败：'+e.message}}
 async function createCombo(){const idx=[...document.querySelectorAll('.comboentry:checked')].map(x=>S.entries[Number(x.value)]);const name=document.getElementById('comboname').value.trim();if(!name)return alert('先填库名');if(!idx.length)return alert('至少选一个入口');const r=await api('/api/panel/combo','POST',{name,entries:idx.map(e=>({moduleId:e.moduleId,entryId:e.entryId}))});alert(r.error?'创建失败：'+r.error:'组合库已创建');render()}
 async function delCombo(id){if(!confirm('删除这个组合库？'))return;await api('/api/panel/combo/delete','POST',{id});render()}
+const CATST={ok:['ok','● 可用'],degraded:['deg','● init 异常'],error:['bad','● 加载失败'],incompatible:['none','● 不兼容'],disabled:['none','● 已停用'],unloaded:['none','● 未加载']};
+function catRowHtml(c){
+  const st=CATST[c.status]||CATST.unloaded;
+  const k=esc(c.key);
+  return '<div class="catrow"><div class="catmeta"><b>'+esc(c.name||c.key)+' <span class="pycap '+st[0]+'">'+st[1]+'</span></b>'
+    +'<small>'+esc(c.key)+(c.url?' · '+esc(c.url):' · 本地源码')+'</small>'
+    +(c.error?'<small class="err">'+esc(c.error)+'</small>':'')
+    +'</div><div class="catbtns">'
+    +'<label class="switch" title="启用 / 停用"><input type="checkbox" data-k="'+k+'"'+(c.enabled?' checked':'')+' onchange="toggleCatSource(this.dataset.k,this.checked)"><i></i></label>'
+    +(c.url?'<button type="button" class="ghost" data-k="'+k+'" onclick="reloadCatSource(this.dataset.k,true)">更新</button>':'')
+    +'<button type="button" class="ghost" data-k="'+k+'" onclick="reloadCatSource(this.dataset.k,false)">重试</button>'
+    +'<button type="button" class="danger" data-k="'+k+'" onclick="delCatSource(this.dataset.k)">删除</button>'
+    +'</div></div>';
+}
+async function addCatSource(){
+  const url=document.getElementById('caturl').value.trim(),source=document.getElementById('catsrc').value.trim();
+  if(!url&&!source)return alert('先填源地址或粘贴源码');
+  try{const r=await api('/api/panel/catpaw/add','POST',{url,source},90000);if(r.error)alert('添加失败：'+r.error);else alert('已添加：'+((r.source&&(r.source.name||r.source.key))||''));}catch(e){alert('添加失败：'+e.message)}
+  render();
+}
+async function toggleCatSource(key,enabled){try{const r=await api('/api/panel/catpaw/toggle','POST',{key,enabled},60000);if(r.error)alert('切换失败：'+r.error)}catch(e){alert('切换失败：'+e.message)}render()}
+async function reloadCatSource(key,refetch){try{const r=await api('/api/panel/catpaw/reload','POST',{key,refetch:!!refetch},60000);alert(r.error?'失败：'+r.error:'已重新加载')}catch(e){alert('失败：'+e.message)}render()}
+async function delCatSource(key){if(!confirm('删除猫源 '+key+'？'))return;try{const r=await api('/api/panel/catpaw/delete','POST',{key});if(r.error)alert('删除失败：'+r.error)}catch(e){alert('删除失败：'+e.message)}render()}
+async function subscribeCatBundle(){
+  const url=document.getElementById('catburl').value.trim();if(!url)return alert('先填整包订阅链接（…/index.js.md5）');
+  const btn=document.getElementById('catbsubbtn');if(btn){btn.disabled=true;btn.textContent='订阅中…（下载整包与源清单）'}
+  try{const r=await api('/api/panel/catpaw-bundle/subscribe','POST',{url},600000);if(r.ok===false)alert('订阅失败：'+r.error);else alert('整包已订阅：MD5 '+((r.bundle&&r.bundle.md5Short)||'')+'，已加载 '+((r.bundle&&r.bundle.loadedCount)||0)+' / '+((r.bundle&&r.bundle.siteCount)||0)+' 个视频站')}catch(e){alert('订阅失败：'+e.message)}
+  render();
+}
+async function checkCatBundle(){
+  try{const r=await api('/api/panel/catpaw-bundle/check','POST',{},300000);if(r.ok===false)alert('检查更新失败（旧版继续运行）：'+r.error);else if(r.upToDate)alert('已是最新版本（MD5 '+((r.md5||'').slice(0,12))+')');else if(r.skipped)alert('跳过：'+r.skipped);else alert('已更新到新版：MD5 '+((r.md5||'').slice(0,12))+'，加载 '+(r.sites||0)+' 个站')}catch(e){alert('检查更新失败：'+e.message)}
+  render();
+}
+async function restartCatBundle(){try{const r=await api('/api/panel/catpaw-bundle/restart','POST',{},120000);if(r.ok===false)alert('重启失败：'+r.error);else alert('整包已重启')}catch(e){alert('重启失败：'+e.message)}render()}
+async function removeCatBundle(){if(!confirm('移除整包订阅并停止进程？下载的文件会删除。'))return;try{const r=await api('/api/panel/catpaw-bundle/remove','POST',{});if(r.ok===false)alert('移除失败：'+r.error)}catch(e){alert('移除失败：'+e.message)}render()}
+async function toggleCatBundle(enabled){try{const r=await api('/api/panel/catpaw-bundle/toggle','POST',{enabled},120000);if(r.ok===false)alert('切换失败：'+r.error)}catch(e){alert('切换失败：'+e.message)}render()}
+async function toggleCatBundleSite(key,enabled){try{const r=await api('/api/panel/catpaw-bundle/site','POST',{key,enabled},30000);if(r.ok===false)alert('切换失败：'+r.error)}catch(e){alert('切换失败：'+e.message)}render()}
 async function cacheClear(){if(!confirm('清理全部缓存？'))return;await api('/api/panel/cache/clear','POST',{});render()}
 async function cacheRefresh(){await api('/api/panel/cache/refresh','POST',{});alert('已开始刷新全部库');render()}
 async function setPreload(enabled){await api('/api/panel/preload','POST',{enabled});render()}
