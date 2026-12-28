@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.svg" width="160" alt="RexEmby 图标"></p>
+
 # RexEmby
 
 Rex 音频模块转 Emby / Navidrome (OpenSubsonic) / Audiobookshelf 服务端。音乐、有声书、播客在 Rex 里原生浏览播放，不用切模块。

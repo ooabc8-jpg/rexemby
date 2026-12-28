@@ -1,1 +1,1 @@
-{"version": "0.7.27", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.27/rexemby-v0.7.27.tgz", "sha256": "019ea9451fe501575da12ce57e117e6bc5297b67914cca1ac3b18bcc78eb5bec", "notes": "测试版：修 Rex 音乐全部音乐/随便听听无法加载（恢复 Subsonic t+s 鉴权）。"}
+{"version": "0.7.28", "url": "https://github.com/shanelIlIlI/rexemby/releases/download/v0.7.28/rexemby-v0.7.28.tgz", "sha256": "59ae2d7bcafd6e9a3da51225441d9e328a797abb8e91d60ff617ffc4ce32c257", "notes": "测试版：换上项目图标（两只泰迪），面板 favicon/logo/登录卡统一新图标。"}
