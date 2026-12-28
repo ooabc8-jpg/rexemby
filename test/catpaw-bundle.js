@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const { deriveBundleUrls, parseMd5Text, parseSourcesIndex, md5Hex, revisionOf } = require('../src/catpaw-bundle');
+const { createCatpawBundle, deriveBundleUrls, parseMd5Text, parseSourcesIndex, md5Hex, revisionOf } = require('../src/catpaw-bundle');
 const { normalizeListenArgs } = require('../src/catpaw-bundle-runner');
 
 const UP_TOKEN = 'sekret-bundle';
@@ -90,10 +90,43 @@ async function main() {
   threw = false; try { normalizeListenArgs(['/tmp/sock.sock', () => {}]); } catch { threw = true; }
   check(threw, 'normalizeListenArgs rejects unix socket path');
 
+  // 非阻塞 startSubscribe：同步校验 URL（格式 / 字面量内网 IP SSRF），校验不过直接抛 bad_request
+  console.log('--- unit: startSubscribe sync validation (SSRF / invalid URL) ---');
+  {
+    const prevAllow = process.env.ALLOW_PRIVATE_UPSTREAM;
+    delete process.env.ALLOW_PRIVATE_UPSTREAM;
+    const tmpUnit = fs.mkdtempSync(path.join(os.tmpdir(), 'rexemby-catb-unit-'));
+    const cbUnit = createCatpawBundle({ dataDir: tmpUnit, log: () => {} });
+    let uErr = null;
+    try { cbUnit.startSubscribe('http://127.0.0.1:9/dist/index.js.md5'); } catch (e) { uErr = e; }
+    check(uErr && uErr.code === 'bad_request' && /SSRF|内网/.test(uErr.message), 'startSubscribe rejects literal private IP synchronously: ' + (uErr && uErr.message));
+    uErr = null;
+    try { cbUnit.startSubscribe('http://localhost:9/dist/index.js.md5'); } catch (e) { uErr = e; }
+    check(uErr && uErr.code === 'bad_request', 'startSubscribe rejects localhost synchronously');
+    uErr = null;
+    try { cbUnit.startSubscribe('https://example.com/nope'); } catch (e) { uErr = e; }
+    check(uErr && uErr.code === 'bad_request', 'startSubscribe rejects non index.js(.md5) URL synchronously');
+    check(cbUnit._runtime().busy === '' && cbUnit.panelState().busy === false, 'rejected startSubscribe leaves runtime idle');
+    fs.rmSync(tmpUnit, { recursive: true, force: true });
+    if (prevAllow !== undefined) process.env.ALLOW_PRIVATE_UPSTREAM = prevAllow;
+  }
+  // H618 低算力 NAS 的两处修复（commit 857429a + 10d01a5）必须保留
+  console.log('--- unit: H618 low-power NAS patches intact ---');
+  {
+    const runnerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'catpaw-bundle-runner.js'), 'utf8');
+    const bundleSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'catpaw-bundle.js'), 'utf8');
+    check(runnerSrc.includes('pluginTimeout:120000,serverFactory:catServerFactory,') && runnerSrc.includes("if (raw.includes('serverFactory:catServerFactory,'))"), 'runner patches pluginTimeout:120000 in memory (no overbroad guard)');
+    check(!runnerSrc.includes("!raw.includes('pluginTimeout:')"), 'overbroad !raw.includes(pluginTimeout:) guard stays removed');
+    check(bundleSrc.includes('const START_TIMEOUT_MS = 180000;'), 'START_TIMEOUT_MS stays 180000 for slow ARM NAS boot');
+  }
+
   // ---------- 本地假整包仓库 + 视频上游 ----------
   let HOST = '';
   let currentVersion = 'v1';
   let wrongMd5 = false;
+  let bundleChunkDelayMs = 0;
+  let sourcesIndexDelayMs = 0;
+  let indexFetches = 0;
   function bundleJs(v) {
     return FAKE_BUNDLE_TEMPLATE
       .replaceAll('__VERSION__', v)
@@ -107,15 +140,37 @@ async function main() {
     const p = u.pathname;
     const send = (code, type, body) => { const b = Buffer.isBuffer(body) ? body : Buffer.from(String(body)); res.writeHead(code, { 'content-type': type, 'content-length': b.length }); res.end(b); };
     if (p === '/dist/index.js.md5') return send(200, 'text/plain', (wrongMd5 ? '0'.repeat(32) : currentMd5()) + '\n');
-    if (p === '/dist/index.js') return send(200, 'application/javascript; charset=utf-8', bundleJs(currentVersion));
+    if (p === '/dist/index.js') {
+      indexFetches++;
+      const body = Buffer.from(bundleJs(currentVersion), 'utf8');
+      if (bundleChunkDelayMs > 0) {
+        // 分块慢速发送，便于测试轮询到字节级下载进度
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'content-length': body.length });
+        const pieces = 8;
+        const size = Math.ceil(body.length / pieces);
+        let piece = 0;
+        const sendNext = () => {
+          if (res.writableEnded || res.destroyed) return;
+          if (piece >= pieces) { res.end(); return; }
+          res.write(body.subarray(piece * size, Math.min(body.length, (piece + 1) * size)));
+          piece++;
+          setTimeout(sendNext, bundleChunkDelayMs);
+        };
+        sendNext();
+        return;
+      }
+      return send(200, 'application/javascript; charset=utf-8', body);
+    }
     if (p === '/dist/index.config.js.md5') return send(200, 'text/plain', md5Hex(Buffer.from(FAKE_CONFIG, 'utf8')));
     if (p === '/dist/index.config.js') return send(200, 'application/javascript', FAKE_CONFIG);
     if (p === '/sources/index.json') {
-      return send(200, 'application/json', JSON.stringify([
+      const payload = JSON.stringify([
         { key: 'demo', type: 3, name: '演示整包站', filename: '演示.js', revision: revisionOf(Buffer.from(FAKE_SOURCE, 'utf8')) },
         { key: 'badrev', type: 3, name: '坏版本', filename: '坏.js', revision: '0123456789abcdef' },
         { key: 'pushone', type: 4, name: '推送', filename: '推送.js', revision: revisionOf(Buffer.from('// push', 'utf8')) },
-      ]));
+      ]);
+      if (sourcesIndexDelayMs > 0) return setTimeout(() => send(200, 'application/json', payload), sourcesIndexDelayMs);
+      return send(200, 'application/json', payload);
     }
     if (p === '/sources/' + encodeURIComponent('演示.js')) return send(200, 'application/javascript', FAKE_SOURCE);
     if (p === '/sources/' + encodeURIComponent('坏.js')) return send(200, 'application/javascript', FAKE_BAD_SOURCE);
@@ -166,6 +221,20 @@ async function main() {
     return { status: r.status, json, text, headers: r.headers };
   };
   const getName = (cfg) => { const video = (cfg && cfg.video && cfg.video.sites) || []; const s = video.find(x => String(x.key || '').includes('demo')); return s ? s.name : ''; };
+  // 轮询轻量 /status，直到条件满足；同时记录每个快照用于断言进度阶段
+  const waitBundle = async (pred, headers, timeoutMs = 90000) => {
+    const seen = [];
+    const end = Date.now() + timeoutMs;
+    let last = null;
+    while (Date.now() < end) {
+      const r = await jget('/api/panel/catpaw-bundle/status', headers);
+      last = r.json && r.json.bundle;
+      if (last) seen.push({ busy: last.busy, status: last.status, phase: last.phase, phaseLabel: last.phaseLabel, progress: last.progress });
+      if (last && pred(last)) return { bundle: last, seen };
+      await sleep(80);
+    }
+    throw new Error('waitBundle timeout: ' + JSON.stringify(last && { busy: last.busy, status: last.status, phase: last.phase, phaseLabel: last.phaseLabel, lastError: last.lastError }));
+  };
 
   let code = 0;
   try {
@@ -179,6 +248,7 @@ async function main() {
     const panelPage = await jget('/panel');
     check(panelPage.text.includes('id="catburl"') && panelPage.text.includes('subscribeCatBundle()') && panelPage.text.includes('整包订阅（.md5 / index.js）'), 'panel HTML contains whole-bundle subscription card');
     check(panelPage.text.includes('打开配置中心') && panelPage.text.includes('/api/panel/catpaw-bundle/ui/') && panelPage.text.includes('网盘扫码 / Cookie'), 'panel HTML contains「打开配置中心」entry in whole-bundle card');
+    check(panelPage.text.includes('id="catbprog"') && panelPage.text.includes('重试启动（不重下）') && panelPage.text.includes('/api/panel/catpaw-bundle/status'), 'panel HTML contains live progress bar, cached retry button & status polling endpoint');
 
     // ---- 配置中心反向代理：未登录、未订阅 ----
     console.log('--- config center proxy: auth & unavailable ---');
@@ -200,13 +270,30 @@ async function main() {
     pTxt = await pRes.text();
     check(pRes.status === 503 && /text\/html/.test(pRes.headers.get('content-type') || '') && /配置中心/.test(pTxt), 'config center before subscribe (HTML accept) → 503 friendly HTML');
 
-    // ---- 订阅 .md5 URL ----
-    console.log('--- subscribe via .md5 URL ---');
+    // ---- 订阅 .md5 URL（异步：立即返回 + 轮询进度 + 下载字节进度）----
+    console.log('--- subscribe via .md5 URL (async + live progress) ---');
     const expectedV1 = currentMd5();
-    const sub = await jpost('/api/panel/catpaw-bundle/subscribe', { url: HOST + '/dist/index.js.md5' }, PH);
-    check(sub.json && sub.json.ok === true && sub.json.bundle, 'subscribe ok: ' + JSON.stringify(sub.json).slice(0, 300));
-    let bun = sub.json.bundle;
-    check(bun.status === 'running' && bun.enabled === true && bun.running === true, 'bundle running & enabled after subscribe');
+    const badSub = await jpost('/api/panel/catpaw-bundle/subscribe', { url: 'https://example.com/not-a-bundle', async: true }, PH);
+    check(badSub.status === 400 && badSub.json && badSub.json.ok === false && badSub.json.started === false, 'async subscribe invalid URL → HTTP 400: ' + badSub.status);
+    bundleChunkDelayMs = 70; // 8 块 × 70ms ≈ 560ms，保证能轮询到字节级下载进度
+    sourcesIndexDelayMs = 220; // 稍微慢一点回 sources/index.json，保证能轮询到 sources 阶段
+    const tSub0 = Date.now();
+    const sub = await jpost('/api/panel/catpaw-bundle/subscribe', { url: HOST + '/dist/index.js.md5', async: true }, PH);
+    const subMs = Date.now() - tSub0;
+    check(sub.status === 200 && sub.json && sub.json.ok === true && sub.json.started === true && sub.json.alreadyRunning === false, 'async subscribe accepted immediately: ' + JSON.stringify(sub.json).slice(0, 220));
+    check(subMs < 1000, 'async subscribe returns < 1s (' + subMs + 'ms)');
+    check(sub.json.bundle && sub.json.bundle.busy === true && sub.json.bundle.phase === 'md5' && /MD5/.test(sub.json.bundle.phaseLabel || ''), 'async subscribe reports busy+initial phase: ' + JSON.stringify({ busy: sub.json.bundle && sub.json.bundle.busy, phase: sub.json.bundle && sub.json.bundle.phase, phaseLabel: sub.json.bundle && sub.json.bundle.phaseLabel }));
+    const st0 = await jget('/api/panel/catpaw-bundle/status', PH);
+    check(st0.status === 200 && st0.json.ok === true && st0.json.bundle && st0.json.bundle.busy === true, 'GET /status reports progress snapshot while busy');
+    const waited = await waitBundle(b => !b.busy && b.status === 'running', PH, 90000);
+    bundleChunkDelayMs = 0;
+    sourcesIndexDelayMs = 0;
+    const sawByteProgress = waited.seen.some(x => x.phase === 'bundle' && x.progress && x.progress.unit === 'bytes' && x.progress.current > 0 && x.progress.total > 0 && /下载整包 index\.js/.test(x.phaseLabel || ''));
+    check(sawByteProgress, 'live byte-level bundle download progress observed: ' + waited.seen.map(x => x.phaseLabel).filter(Boolean).slice(0, 10).join(' | '));
+    check(waited.seen.some(x => x.phase === 'sources'), 'sources phase observed while fetching sources/index.json: ' + [...new Set(waited.seen.map(x => x.phase))].join(','));
+    let bun = waited.bundle;
+    check(bun.status === 'running' && bun.enabled === true && bun.running === true && bun.busy === false, 'bundle running & enabled after async subscribe');
+    check(bun.phase === 'ready' && bun.phaseLabel === '就绪', 'phase settles to ready / 就绪: ' + bun.phase + ' / ' + bun.phaseLabel);
     check(bun.md5 === expectedV1 && bun.md5Short === expectedV1.slice(0, 12), 'md5 verified & stored: ' + bun.md5Short);
     check(bun.host === '127.0.0.1' && bun.port > 0 && bun.pid > 0, 'loopback port & pid reported: ' + bun.host + ':' + bun.port + ' pid=' + bun.pid);
     check(bun.siteCount === 1 && bun.loadedCount === 1 && bun.sites[0].key === 'demo' && bun.sites[0].loaded === true, 'sites discovered: 1/1 demo loaded');
@@ -420,6 +507,17 @@ async function main() {
     r = await jpost('/api/panel/catpaw-bundle/check', {}, PH);
     check(r.json.ok === true && r.json.upToDate === true, 'check after rollback reports up to date (v2)');
 
+    // ---- 异步检查更新（面板用 /check-update + async:true，立即返回，轮询 /status）----
+    console.log('--- async check-update ---');
+    const tChk0 = Date.now();
+    const chk = await jpost('/api/panel/catpaw-bundle/check-update', { async: true }, PH);
+    const chkMs = Date.now() - tChk0;
+    check(chk.status === 200 && chk.json && chk.json.ok === true && chk.json.started === true && chkMs < 1000, 'async check-update returns fast with started:true (' + chkMs + 'ms)');
+    const chkWait = await waitBundle(b => !b.busy && b.status === 'running', PH, 30000);
+    check(chkWait.bundle.status === 'running' && chkWait.bundle.busy === false && !chkWait.bundle.checkError, 'async check-update converges back to running without error');
+    const chkSync = await jpost('/api/panel/catpaw-bundle/check', {}, PH);
+    check(chkSync.json.ok === true && chkSync.json.upToDate === true, 'sync /check (no async flag) still works for backward compatibility');
+
     // ---- 移除 ----
     const pid4 = bun.pid;
     r = await jpost('/api/panel/catpaw-bundle/remove', {}, PH);
@@ -429,10 +527,47 @@ async function main() {
     const viewsGone = await jget('/Users/' + uid + '/Views' + A);
     check(!viewsGone.json.Items.some(i => i.Id === 'lib-catb-demo'), 'library hidden after remove');
 
-    // ---- 用 .js URL 重新订阅，然后 SIGTERM 主服务验证无孤儿 ----
-    console.log('--- resubscribe via .js URL, SIGTERM no orphan, boot auto-start ---');
-    r = await jpost('/api/panel/catpaw-bundle/subscribe', { url: HOST + '/dist/index.js' }, PH);
-    check(r.json.ok === true && r.json.bundle.status === 'running' && r.json.bundle.md5 === expectedV2, 'subscribe via index.js URL derives .md5 & works');
+    // ---- 首次订阅子进程启动失败：保留已校验整包文件 + 重试启动不重下 + 同 MD5 重新订阅跳过下载 ----
+    console.log('--- preserve cache on boot failure, retry without re-download, cache-hit skip ---');
+    bundleChunkDelayMs = 0;
+    fs.mkdirSync(bdir, { recursive: true });
+    fs.writeFileSync(path.join(bdir, 'fail-once.flag'), '1');
+    indexFetches = 0;
+    const subBad = await jpost('/api/panel/catpaw-bundle/subscribe', { url: HOST + '/dist/index.js.md5', async: true }, PH);
+    check(subBad.status === 200 && subBad.json.ok === true && subBad.json.started === true, 'async subscribe (boot-failing bundle) accepted');
+    const failWait = await waitBundle(b => !b.busy, PH, 60000);
+    const bunFail = failWait.bundle;
+    check(bunFail.status === 'error' && bunFail.running === false && bunFail.configured === true && bunFail.busy === false, 'boot failure → status error, configured kept');
+    check(bunFail.hasLocalBundle === true && bunFail.md5 === expectedV2, 'verified index.js cache kept on disk (hasLocalBundle=true, md5=' + bunFail.md5Short + ')');
+    check(fs.existsSync(path.join(bdir, 'index.js')) && md5Hex(fs.readFileSync(path.join(bdir, 'index.js'))) === expectedV2, 'index.js file preserved on disk with matching MD5');
+    check(fs.existsSync(path.join(bdir, 'index.config.js')) && fs.existsSync(path.join(bdir, 'custom-spiders', '演示.js')), 'index.config.js & custom-spiders preserved on disk');
+    check(/simulated boot failure|整包启动失败|启动失败/.test(bunFail.lastError || ''), 'lastError recorded: ' + String(bunFail.lastError || '').slice(0, 100));
+    check(bunFail.phase === 'error', 'phase reports error: ' + bunFail.phase);
+    check(indexFetches === 1, 'index.js downloaded exactly once (' + indexFetches + ')');
+    const savedStateOnDisk = JSON.parse(fs.readFileSync(path.join(bdir, 'state.json'), 'utf8'));
+    check(savedStateOnDisk.url === HOST + '/dist/index.js.md5' && savedStateOnDisk.md5 === expectedV2 && !!savedStateOnDisk.lastError, 'state.json saved url/md5/lastError after boot failure');
+    // 面板此时会显示「重试启动（不重下）」：调用 /restart 直接从本地文件拉起，不重下
+    fs.unlinkSync(path.join(bdir, 'fail-once.flag'));
+    indexFetches = 0;
+    r = await jpost('/api/panel/catpaw-bundle/restart', {}, PH);
+    check(r.status === 200 && r.json.ok === true && r.json.bundle.status === 'running' && r.json.bundle.running === true && r.json.bundle.pid > 0, 'retry start from local cache succeeds (restart)');
+    check(indexFetches === 0, 'retry start did NOT re-download index.js (indexFetches=' + indexFetches + ')');
+    check(r.json.bundle.md5 === expectedV2 && r.json.bundle.hasLocalBundle === true && r.json.bundle.loadedCount === 1, 'running bundle keeps cached md5 & loads site from cache');
+    bun = r.json.bundle;
+
+    // 同 MD5 重新订阅：本地 index.js 与远端 .md5 一致 → 跳过重复下载 index.js
+    indexFetches = 0;
+    const subAgain = await jpost('/api/panel/catpaw-bundle/subscribe', { url: HOST + '/dist/index.js.md5', async: true }, PH);
+    check(subAgain.status === 200 && subAgain.json.ok === true && subAgain.json.started === true, 're-subscribe (matching local MD5) accepted');
+    const againWait = await waitBundle(b => !b.busy && b.status === 'running', PH, 60000);
+    check(againWait.bundle.status === 'running' && againWait.bundle.md5 === expectedV2, 're-subscribe converges to running with same md5');
+    check(indexFetches === 0, 're-subscribe with matching local MD5 skipped re-downloading index.js (indexFetches=' + indexFetches + ')');
+    bun = againWait.bundle;
+
+    // ---- 用 .js URL 重新订阅（同步兼容模式 async:false），然后 SIGTERM 主服务验证无孤儿 ----
+    console.log('--- resubscribe via .js URL (sync mode), SIGTERM no orphan, boot auto-start ---');
+    r = await jpost('/api/panel/catpaw-bundle/subscribe', { url: HOST + '/dist/index.js', async: false }, PH);
+    check(r.json.ok === true && r.json.bundle.status === 'running' && r.json.bundle.md5 === expectedV2, 'subscribe via index.js URL derives .md5 & works (async:false sync mode)');
     const pid5 = r.json.bundle.pid;
     child.kill('SIGTERM');
     await new Promise(res => { if (child.exitCode !== null) return res(); child.once('exit', res); setTimeout(res, 6000); });

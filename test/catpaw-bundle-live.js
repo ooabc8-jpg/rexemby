@@ -82,10 +82,20 @@ async function main() {
     const expectedMd5 = (md5Resp.trim().match(/[a-f0-9]{32}/i) || [''])[0].toLowerCase();
     console.log('  remote .md5 =', expectedMd5);
     const t0 = Date.now();
-    const sub = await jpost('/api/panel/catpaw-bundle/subscribe', { url: URL }, PH);
+    const sub = await jpost('/api/panel/catpaw-bundle/subscribe', { url: URL, async: true }, PH);
     const subMs = Date.now() - t0;
-    check(sub.json && sub.json.ok === true && sub.json.bundle, 'subscribe ok in ' + subMs + ' ms');
-    const bun = sub.json.bundle;
+    check(sub.json && sub.json.ok === true && sub.json.started === true && sub.json.bundle, 'async subscribe accepted in ' + subMs + ' ms');
+    let bun = sub.json.bundle;
+    let lastPhase = '';
+    const pollEnd = Date.now() + 240000;
+    while (Date.now() < pollEnd) {
+      const sr = await jget('/api/panel/catpaw-bundle/status', PH);
+      bun = sr.json && sr.json.bundle;
+      if (bun && bun.phaseLabel && bun.phaseLabel !== lastPhase) { lastPhase = bun.phaseLabel; console.log('  progress:', lastPhase); }
+      if (bun && !bun.busy) break;
+      await sleep(1000);
+    }
+    check(bun && bun.busy === false, 'subscribe finished (phase=' + (bun && bun.phase) + ', label=' + (bun && bun.phaseLabel) + ')');
     check(bun.status === 'running' && bun.running === true && bun.host === '127.0.0.1' && bun.port > 0, 'child running on 127.0.0.1:' + bun.port + ' pid=' + bun.pid);
     check(bun.md5 === expectedMd5, 'MD5 verified: ' + bun.md5);
     check(bun.siteCount >= 50 && bun.loadedCount >= 50, 'real video sites discovered: ' + bun.loadedCount + ' / ' + bun.siteCount + ' (warnings ' + (bun.warnings || []).length + ')');

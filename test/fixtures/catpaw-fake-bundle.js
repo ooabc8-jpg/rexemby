@@ -2,6 +2,8 @@
 // 离线测试用「假 CatPawOpen 整包」：由 test/catpaw-bundle.js 替换 __VERSION__ / __UPSTREAM__ / __TOKEN__ 后通过本地 HTTP 提供。
 // 模拟真实整包的两个行为：全局 catServerFactory + 会监听 0.0.0.0 的主服务与第二个 aux 服务（类似内置弹幕服务）。
 const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
 const VERSION = '__VERSION__';
 const UP = '__UPSTREAM__';
 const TOKEN = '__TOKEN__';
@@ -26,6 +28,8 @@ function readBody(req) {
 
 exports.start = async function (cfg) {
   if (VERSION === 'bad') throw new Error('boom');
+  // 测试用：整包目录里放了 fail-once.flag 时首次启动失败（验证保留本地缓存，下次重试不重下）
+  if (fs.existsSync(path.join(__dirname, 'fail-once.flag'))) throw new Error('simulated boot failure');
   auxSrv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('aux-ok'); });
   await new Promise((resolve, reject) => { auxSrv.once('error', reject); auxSrv.listen({ port: 0, host: '0.0.0.0' }, resolve); });
   auxPort = auxSrv.address().port;

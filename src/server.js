@@ -69,6 +69,8 @@ const saveConfig = makeSaver(CONFIG_FILE, () => config, { pretty: true, mode: 0o
 config.catpaw ||= { sources: [] };
 const catpawBundle = createCatpawBundle({ dataDir: DATA, rootDir: ROOT, safeFetch, log: (...a) => console.log('[catpaw-bundle]', ...a) });
 const catpaw = createCatpaw({ dataDir: DATA, rootDir: ROOT, safeFetch, getConfig: () => config, saveConfig, log: (...a) => console.log('[catpaw]', ...a), bundle: catpawBundle });
+// 后台异步订阅 / 更新结束后清掉 catb-* 路由与取址缓存
+catpawBundle.setSettledHook(() => { try { catpaw.clearBundleCaches(); } catch { /* ignore */ } });
 // 面板密码只存 scrypt 哈希；旧明文配置启动时自动迁移
 let panelPasswordHash = '';
 if (process.env.PANEL_PASSWORD) {
@@ -1969,15 +1971,16 @@ const server = http.createServer(async (req, res) => {
       let catPaged = false, catTotal = 0, catBranch = false;
       if (searchTerm) {
         const libs = lib ? [lib] : allLibraries();
-        const catLibs = [];
-        for (const l of libs) {
-          if (l.catpaw) { catLibs.push(l); continue; }
-          items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
-        }
-        // 整包可能带几十个站：猫源搜索限并发 6 同时跑，避免串行卡几分钟
+        const catLibs = libs.filter(l => l.catpaw);
+        const otherLibs = libs.filter(l => !l.catpaw);
+        // 猫源 / 视频结果优先（整包可能带几十个站：限并发 6 同时跑，避免串行卡几分钟）；
+        // 再搜音频模块：避免音频模糊匹配结果太多把视频结果挤出分页（先拍 200 条）。
         if (catLibs.length) {
           const found = await mapLimit(catLibs, 6, l => catSearchItems(l.catpawKey, searchTerm, user.id, serverUrl, token));
           for (const r of found) items.push(...r);
+        }
+        for (const l of otherLibs) {
+          items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
         }
       } else if (lib && lib.catpaw) {
         catBranch = true;
@@ -2108,16 +2111,20 @@ const server = http.createServer(async (req, res) => {
       const term = url.searchParams.get('SearchTerm') || '';
       const hints = [];
       const catLibs = [];
+      const otherLibs = [];
       for (const lib of allLibraries()) {
-        if (lib.catpaw) { catLibs.push(lib); continue; }
-        for (const item of await searchItems(lib, term, user.id, serverUrl, token)) {
-          hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Audio', ProductionYear: item.ProductionYear });
-        }
+        if (lib.catpaw) catLibs.push(lib); else otherLibs.push(lib);
       }
+      // 视频 / 猫源结果优先，避免大量音频结果填满 50 条上限把视频挤掉
       if (catLibs.length) {
         const found = await mapLimit(catLibs, 6, l => catSearchItems(l.catpawKey, term, user.id, serverUrl, token));
         for (const item of found.flat()) {
           hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Video', ProductionYear: item.ProductionYear });
+        }
+      }
+      for (const lib of otherLibs) {
+        for (const item of await searchItems(lib, term, user.id, serverUrl, token)) {
+          hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Audio', ProductionYear: item.ProductionYear });
         }
       }
       return sendJson(res, 200, { SearchHints: hints.slice(0, 50), TotalRecordCount: hints.length });
@@ -4580,10 +4587,25 @@ async function panelApi(req, res, url, pathname) {
     try { const source = await catpaw.reloadSource(String(body.key || ''), { refetch: !!body.refetch }); return sendJson(res, 200, { ok: true, source }); }
     catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
   }
+  if (pathname === '/api/panel/catpaw-bundle/status' && req.method === 'GET') {
+    // 轻量进度轮询：只返回整包状态（不序列化媒体库 / 资源），面板 1.5s 轮询用
+    return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
+  }
   if (pathname === '/api/panel/catpaw-bundle/subscribe' && req.method === 'POST') {
     const body = await readBody(req);
+    const url = String(body.url || '');
+    // 默认异步：立即返回 started，后台下载/校验/启动；进度看 /status。传 { async: false } 时保持旧的阻塞式响应。
+    if (body.async !== false) {
+      try {
+        const result = catpawBundle.startSubscribe(url);
+        return sendJson(res, 200, { ok: true, started: result.started !== false, alreadyRunning: !!result.alreadyRunning, bundle: result.bundle || catpawBundle.panelState() });
+      } catch (e) {
+        const code = e && e.code === 'bad_request' ? 400 : e && e.code === 'stopping' ? 503 : 400;
+        return sendJson(res, code, { ok: false, started: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+      }
+    }
     try {
-      await catpawBundle.subscribe(String(body.url || ''));
+      await catpawBundle.subscribe(url);
       catpaw.clearBundleCaches();
       return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
     } catch (e) {
@@ -4591,7 +4613,16 @@ async function panelApi(req, res, url, pathname) {
       return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
     }
   }
-  if (pathname === '/api/panel/catpaw-bundle/check' && req.method === 'POST') {
+  if ((pathname === '/api/panel/catpaw-bundle/check' || pathname === '/api/panel/catpaw-bundle/check-update') && req.method === 'POST') {
+    const body = await readBody(req);
+    if (body.async === true) {
+      try {
+        const result = catpawBundle.startCheckUpdate();
+        return sendJson(res, 200, { ...result, ok: result.ok !== false, bundle: result.bundle || catpawBundle.panelState() });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, started: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
+      }
+    }
     try {
       const result = await catpawBundle.checkUpdate();
       catpaw.clearBundleCaches();

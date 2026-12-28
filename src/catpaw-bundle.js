@@ -15,8 +15,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
+const net = require('node:net');
 const crypto = require('node:crypto');
 const { fork } = require('node:child_process');
+const { isPrivateIp } = require('./ssrf');
 
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 const MAX_CONFIG_BYTES = 4 * 1024 * 1024;
@@ -137,7 +139,7 @@ function createCatpawBundle(opts = {}) {
       url: '', enabled: true, autoUpdate: true,
       md5: '', configMd5: '', sourcesHash: '',
       md5Url: '', bundleUrl: '', configUrl: '', sourcesUrl: '',
-      subscribedAt: 0, lastCheckAt: 0, lastUpdateAt: 0, lastCheckError: '',
+      subscribedAt: 0, lastCheckAt: 0, lastUpdateAt: 0, lastCheckError: '', lastError: '',
       sites: [], warnings: [],
     };
   }
@@ -158,9 +160,43 @@ function createCatpawBundle(opts = {}) {
   const runtime = {
     child: null, port: 0, host: '', pid: 0, startedAt: 0,
     error: '', busy: '', logs: [], restarts: 0,
+    phase: 'idle', phaseLabel: '', progress: null,
   };
   let opChain = Promise.resolve();
   let stopping = false;
+  let pendingOps = 0;
+  let pendingSubscribe = false;
+  let pendingCheck = false;
+  let settledHook = null;
+
+  function setPhase(phase, phaseLabel, progress = null) {
+    runtime.phase = phase;
+    runtime.phaseLabel = String(phaseLabel || '').slice(0, 200);
+    runtime.progress = progress || null;
+  }
+  function notifySettled(result) {
+    if (typeof settledHook !== 'function') return;
+    try { settledHook(result); } catch (e) { log('settled 回调失败:', e.message); }
+  }
+  function fmtMB(n) { return (Math.max(0, Number(n) || 0) / (1024 * 1024)).toFixed(1); }
+
+  // 同步校验订阅链接（格式 + 字面量内网地址 SSRF）；DNS 解析级 SSRF 仍由 safeFetch 在后台任务里逐跳校验
+  function assertSubscribeUrlSync(input) {
+    const urls = deriveBundleUrls(input);
+    if (process.env.ALLOW_PRIVATE_UPSTREAM !== '1') {
+      for (const raw of [urls.md5Url, urls.bundleUrl, urls.configUrl, urls.configMd5Url, urls.sourcesIndexUrl]) {
+        let host = '';
+        try { host = new URL(raw).hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, ''); } catch { /* ignore */ }
+        if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+          throw new CatpawBundleError('订阅链接指向内网地址，已拒绝（SSRF）：' + (host || raw), 'bad_request');
+        }
+        if (net.isIP(host) && isPrivateIp(host)) {
+          throw new CatpawBundleError('订阅链接指向内网 IP，已拒绝（SSRF）：' + host, 'bad_request');
+        }
+      }
+    }
+    return urls;
+  }
 
   function enqueue(fn) {
     const p = opChain.then(fn, fn);
@@ -168,10 +204,14 @@ function createCatpawBundle(opts = {}) {
     return p;
   }
   function queued(label, fn) {
+    pendingOps++;
     return enqueue(async () => {
       runtime.busy = label;
       try { return await fn(); }
-      finally { runtime.busy = ''; }
+      finally {
+        runtime.busy = '';
+        pendingOps = Math.max(0, pendingOps - 1);
+      }
     });
   }
   async function saveState() {
@@ -184,22 +224,38 @@ function createCatpawBundle(opts = {}) {
   async function exists(p) { try { await fs.promises.access(p); return true; } catch { return false; } }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-  // ---------- 下载（safeFetch + 大小上限 + 轻量重试） ----------
-  async function fetchBuffer(url, { maxBytes, timeoutMs = 30000, label = '下载', attempts = 2 } = {}) {
+  // ---------- 下载（safeFetch + 大小上限 + 轻量重试 + 空闲超时 + 字节进度） ----------
+  // timeoutMs 语义：空闲超时（每收到一块数据就重置），慢速但持续传输的宽带不会被中途掐断；
+  // onProgress(receivedBytes, totalBytes) 约每 200ms 回调一次（结束时强制回调一次拿到 100%）。
+  async function fetchBuffer(url, { maxBytes, timeoutMs = 30000, label = '下载', attempts = 2, onProgress } = {}) {
     let lastErr = null;
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      const ac = new AbortController();
+      let idleTimer = null;
+      const clearIdle = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } };
+      const armIdle = () => {
+        clearIdle();
+        idleTimer = setTimeout(() => {
+          try { ac.abort(new CatpawBundleError(label + '超时（' + Math.round(timeoutMs / 1000) + ' 秒无数据）', 'timeout')); } catch { /* ignore */ }
+        }, Math.max(1000, timeoutMs));
+        idleTimer.unref?.();
+      };
       let resp;
       try {
+        armIdle();
         resp = await safeFetch(url, {
           headers: { 'user-agent': 'RexEmby/1.0 (CatPawOpen bundle subscription)', accept: '*/*' },
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: ac.signal,
         });
       } catch (e) {
-        lastErr = new CatpawBundleError(label + '失败：' + String((e && e.message) || e).slice(0, 200), 'network');
+        clearIdle();
+        const aborted = e && (e.code === 'timeout' || e.name === 'AbortError' || e.name === 'TimeoutError');
+        lastErr = e instanceof CatpawBundleError ? e : new CatpawBundleError(label + '失败：' + String((e && e.message) || e).slice(0, 200), aborted ? 'timeout' : 'network');
         if (attempt < attempts) { await sleep(700); continue; }
         throw lastErr;
       }
       if (!resp.ok) {
+        clearIdle();
         try { await resp.body?.cancel(); } catch { /* ignore */ }
         const code = resp.status === 404 ? 'not_found' : 'network';
         lastErr = new CatpawBundleError(label + '失败：HTTP ' + resp.status, code);
@@ -208,17 +264,28 @@ function createCatpawBundle(opts = {}) {
       }
       const len = Number(resp.headers.get('content-length') || 0);
       if (len && len > maxBytes) {
+        clearIdle();
         try { await resp.body?.cancel(); } catch { /* ignore */ }
         throw new CatpawBundleError(label + '过大（' + len + ' 字节，上限 ' + maxBytes + ' 字节）', 'bad_request');
       }
       const chunks = [];
       let total = 0;
+      let lastProgressAt = 0;
+      const emitProgress = (force) => {
+        if (typeof onProgress !== 'function') return;
+        const now = Date.now();
+        if (!force && now - lastProgressAt < 200) return;
+        lastProgressAt = now;
+        try { onProgress(total, len || 0); } catch { /* ignore */ }
+      };
       try {
         const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
-        if (!reader) return Buffer.alloc(0);
+        if (!reader) { clearIdle(); return Buffer.alloc(0); }
+        emitProgress(true);
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          armIdle();
           if (!value) continue;
           total += value.byteLength;
           if (total > maxBytes) {
@@ -226,14 +293,23 @@ function createCatpawBundle(opts = {}) {
             throw new CatpawBundleError(label + '过大（超过上限 ' + maxBytes + ' 字节）', 'bad_request');
           }
           chunks.push(Buffer.from(value));
+          emitProgress(false);
         }
+        emitProgress(true);
+        clearIdle();
+        return Buffer.concat(chunks, total);
       } catch (e) {
-        if (e instanceof CatpawBundleError) throw e;
-        lastErr = new CatpawBundleError(label + '读取失败：' + String((e && e.message) || e).slice(0, 200), 'network');
+        clearIdle();
+        if (e instanceof CatpawBundleError) {
+          if (e.code === 'bad_request') throw e;
+          lastErr = e;
+        } else {
+          const aborted = e && (e.name === 'AbortError' || e.name === 'TimeoutError');
+          lastErr = new CatpawBundleError(label + '读取失败：' + String((e && e.message) || e).slice(0, 200), aborted ? 'timeout' : 'network');
+        }
         if (attempt < attempts) { await sleep(700); continue; }
         throw lastErr;
       }
-      return Buffer.concat(chunks, total);
     }
     throw lastErr || new CatpawBundleError(label + '失败', 'network');
   }
@@ -429,10 +505,18 @@ function createCatpawBundle(opts = {}) {
       enqueue(async () => {
         if (stopping || runtime.child) return;
         runtime.busy = 'starting';
+        setPhase('starting', '启动子进程（加载插件中）…', null);
         try {
           await doStartChild();
           await refreshSitesFromConfig();
-        } catch (e) { runtime.error = String((e && e.message) || e).slice(0, 400); log('自动重启失败:', e.message); }
+          state.lastError = '';
+          setPhase('ready', '就绪', null);
+        } catch (e) {
+          runtime.error = String((e && e.message) || e).slice(0, 400);
+          state.lastError = runtime.error;
+          await saveState().catch(() => {});
+          log('自动重启失败:', e.message);
+        }
         finally { runtime.busy = ''; }
       }).catch(() => {});
     }, delay);
@@ -496,11 +580,39 @@ function createCatpawBundle(opts = {}) {
     await fs.promises.mkdir(path.join(staging, 'custom-spiders'), { recursive: true });
     try {
       // 1. .md5
+      setPhase('md5', '校验 MD5…', null);
       const md5Buf = await fetchBuffer(urls.md5Url, { maxBytes: MAX_MD5_BYTES, timeoutMs: 20000, label: '读取 MD5 文件' });
       const expectedMd5 = parseMd5Text(md5Buf.toString('utf8'));
-      // 2. index.js
-      log('下载整包 index.js …');
-      const bundleBuf = await fetchBuffer(urls.bundleUrl, { maxBytes: MAX_BUNDLE_BYTES, timeoutMs: 120000, label: '下载整包 index.js' });
+      // 2. index.js：先看本机缓存（已有文件且 MD5 与远端 .md5 一致→不重复下载 24MB）
+      let bundleBuf = null;
+      let cacheHit = false;
+      const localBundlePath = path.join(dir, 'index.js');
+      try {
+        const st = await fs.promises.stat(localBundlePath);
+        if (st.isFile() && st.size > 0 && st.size <= MAX_BUNDLE_BYTES) {
+          setPhase('bundle', '检查本地整包缓存…', null);
+          const localBuf = await fs.promises.readFile(localBundlePath);
+          if (md5Hex(localBuf) === expectedMd5) {
+            bundleBuf = localBuf;
+            cacheHit = true;
+            log('命中本地缓存（MD5 一致），跳过重复下载 index.js');
+            setPhase('bundle', '命中本地缓存，跳过重复下载', { current: localBuf.length, total: localBuf.length, unit: 'bytes' });
+          }
+        }
+      } catch { /* 本地没有缓存文件 */ }
+      if (!bundleBuf) {
+        log('下载整包 index.js …');
+        setPhase('bundle', '下载整包 index.js…', { current: 0, total: 0, unit: 'bytes' });
+        bundleBuf = await fetchBuffer(urls.bundleUrl, {
+          maxBytes: MAX_BUNDLE_BYTES, timeoutMs: 90000, label: '下载整包 index.js',
+          onProgress: (received, total) => {
+            const label = total > 0
+              ? '下载整包 index.js（' + fmtMB(received) + ' / ' + fmtMB(total) + ' MB）'
+              : '下载整包 index.js（' + fmtMB(received) + ' MB）';
+            setPhase('bundle', label, { current: received, total: total || 0, unit: 'bytes' });
+          },
+        });
+      }
       const actualMd5 = md5Hex(bundleBuf);
       if (actualMd5 !== expectedMd5) {
         throw new CatpawBundleError('MD5 校验失败：下载的 index.js 是 ' + actualMd5 + '，但 .md5 文件写的是 ' + expectedMd5, 'md5_mismatch');
@@ -508,9 +620,16 @@ function createCatpawBundle(opts = {}) {
       if (bundleBuf.indexOf('catServerFactory') < 0 || bundleBuf.indexOf('catDartServerPort') < 0) {
         throw new CatpawBundleError('下载的文件不是 CatPawOpen 整包（缺少 catServerFactory / catDartServerPort）', 'bad_request');
       }
-      await fs.promises.writeFile(path.join(staging, 'index.js'), bundleBuf, { mode: 0o644 });
+      if (cacheHit) {
+        // 硬链接（同一文件系统，零拷贝）；失败则退回写文件
+        try { await fs.promises.link(localBundlePath, path.join(staging, 'index.js')); }
+        catch { await fs.promises.writeFile(path.join(staging, 'index.js'), bundleBuf, { mode: 0o644 }); }
+      } else {
+        await fs.promises.writeFile(path.join(staging, 'index.js'), bundleBuf, { mode: 0o644 });
+      }
       // 3. index.config.js（没有时可缺省）
       let configMd5 = '';
+      setPhase('config', '下载配置（index.config.js）…', null);
       try {
         const cmBuf = await fetchBuffer(urls.configMd5Url, { maxBytes: MAX_MD5_BYTES, timeoutMs: 20000, label: '读取 index.config.js.md5', attempts: 1 });
         const cExp = parseMd5Text(cmBuf.toString('utf8'));
@@ -532,8 +651,9 @@ function createCatpawBundle(opts = {}) {
       const warnings = [];
       let idxMissing = false;
       let idxBuf = null;
+      setPhase('sources', '拉取源清单（sources/index.json）…', null);
       try {
-        idxBuf = await fetchBuffer(urls.sourcesIndexUrl, { maxBytes: MAX_INDEX_BYTES, timeoutMs: 30000, label: '下载 sources/index.json' });
+        idxBuf = await fetchBuffer(urls.sourcesIndexUrl, { maxBytes: MAX_INDEX_BYTES, timeoutMs: 20000, label: '下载 sources/index.json' });
       } catch (e) {
         if (e && e.code === 'not_found') { idxMissing = true; warnings.push('源仓没有 sources/index.json，沿用已有本地源'); }
         else throw e;
@@ -555,6 +675,9 @@ function createCatpawBundle(opts = {}) {
         const videoSites = all.filter(e => e.type === 3);
         const baseUrl = new URL(urls.sourcesIndexUrl);
         const srcDirPath = baseUrl.pathname.slice(0, baseUrl.pathname.lastIndexOf('/') + 1);
+        let doneCount = 0;
+        const totalCount = videoSites.length;
+        setPhase('sources', '拉取视频源（0 / ' + totalCount + '）', totalCount ? { current: 0, total: totalCount, unit: 'count' } : null);
         await mapLimit(videoSites, SOURCE_CONCURRENCY, async (entry) => {
           const srcUrl = new URL(urls.sourcesIndexUrl);
           srcUrl.pathname = srcDirPath + encodeURIComponent(entry.filename);
@@ -569,6 +692,9 @@ function createCatpawBundle(opts = {}) {
             let usedOld = false;
             try { await fs.promises.copyFile(path.join(dir, 'custom-spiders', entry.filename), dest); usedOld = true; } catch { /* no old file */ }
             warnings.push((entry.name || entry.key) + '：' + String((e && e.message) || e).slice(0, 120) + (usedOld ? '（沿用旧文件）' : '（跳过）'));
+          } finally {
+            doneCount++;
+            setPhase('sources', '拉取视频源（' + doneCount + ' / ' + totalCount + '）', { current: doneCount, total: totalCount, unit: 'count' });
           }
         });
         // 列入 sitesMeta 的：staging 里实际存在的文件
@@ -618,19 +744,36 @@ function createCatpawBundle(opts = {}) {
     const urls = deriveBundleUrls(inputUrl);
     const oldState = state;
     const oldEnabledSites = oldState.sites || [];
-    const synced = await syncToStaging(urls);
-    if (stopping) { await fs.promises.rm(synced.staging, { recursive: true, force: true }).catch(() => {}); throw new CatpawBundleError('服务正在退出', 'stopping'); }
+    const hadOldFiles = await exists(path.join(dir, 'index.js'));
+    const cleanUrl = String(inputUrl).trim();
+
+    let synced;
+    try {
+      synced = await syncToStaging(urls);
+    } catch (e) {
+      // 下载/校验失败：磁盘上的旧文件完全没动，直接记录错误
+      const msg = String((e && e.message) || e).slice(0, 400);
+      runtime.error = msg;
+      throw e instanceof CatpawBundleError ? e : new CatpawBundleError(msg, 'error');
+    }
+    if (stopping) {
+      await fs.promises.rm(synced.staging, { recursive: true, force: true }).catch(() => {});
+      const err = new CatpawBundleError('服务正在退出', 'stopping');
+      runtime.error = err.message;
+      throw err;
+    }
     await doStopChild();
     const swap = await swapInStaging(synced.staging);
+    setPhase('starting', '启动子进程（加载插件中）…', null);
     try {
       await doStartChild();
       const cfg = await loopbackGet(runtime.port, '/full-config', 15000);
       const loadedMap = loadedSitesFromConfig(cfg);
       const sites = mergeSites(synced.sitesMeta, loadedMap, oldEnabledSites);
-      const sameUrl = oldState.url === String(inputUrl).trim();
+      const sameUrl = oldState.url === cleanUrl;
       state = {
         ...defaultState(),
-        url: String(inputUrl).trim(),
+        url: cleanUrl,
         enabled: true,
         autoUpdate: oldState.autoUpdate !== false,
         md5: synced.md5,
@@ -641,6 +784,7 @@ function createCatpawBundle(opts = {}) {
         lastCheckAt: oldState.lastCheckAt || 0,
         lastUpdateAt: Date.now(),
         lastCheckError: '',
+        lastError: '',
         sites,
         warnings: synced.warnings.slice(0, 20),
       };
@@ -648,24 +792,63 @@ function createCatpawBundle(opts = {}) {
       await fs.promises.rm(swap.backup, { recursive: true, force: true }).catch(() => {});
       runtime.error = '';
       runtime.restarts = 0;
+      setPhase('ready', '就绪', null);
       const loadedCount = sites.filter(s => s.loaded).length;
       log('整包已就绪 MD5=' + state.md5.slice(0, 12) + '，视频站 ' + loadedCount + ' / ' + sites.length + '，端口 127.0.0.1:' + runtime.port);
       return panelState();
     } catch (e) {
-      // 新版本起不来：回滚文件，并尝试恢复旧版本
       await doStopChild().catch(() => {});
-      await rollbackSwap(swap).catch(() => {});
-      let restored = false;
-      if (oldState.url && oldState.enabled !== false && await exists(path.join(dir, 'index.js'))) {
-        try {
-          await doStartChild();
-          await refreshSitesFromConfig();
-          restored = true;
-        } catch (e2) { log('回滚后旧版也起不来:', e2.message); }
+      const msg = String((e && e.message) || e).slice(0, 400);
+      runtime.error = msg;
+      const err = e instanceof CatpawBundleError ? e : new CatpawBundleError(msg, 'error');
+      if (hadOldFiles && oldState.url) {
+        // 更新已有整包失败：完整回滚到旧文件，并尝试恢复旧版本继续跑
+        await rollbackSwap(swap).catch(() => {});
+        let restored = false;
+        if (oldState.enabled !== false && await exists(path.join(dir, 'index.js'))) {
+          try {
+            await doStartChild();
+            await refreshSitesFromConfig();
+            restored = true;
+          } catch (e2) { log('回滚后旧版也起不来:', e2.message); }
+        }
+        if (restored) {
+          err.message = err.message + '（已回滚并恢复旧版）';
+          runtime.error = '';
+          state.lastError = '';
+          state.lastCheckError = '';
+        } else {
+          state.lastError = err.message.slice(0, 400);
+        }
+        await saveState().catch(() => {});
+        throw err;
       }
-      runtime.error = String((e && e.message) || e).slice(0, 400);
-      const err = e instanceof CatpawBundleError ? e : new CatpawBundleError(String((e && e.message) || e).slice(0, 400), 'error');
-      if (restored) err.message = err.message + '（已回滚并恢复旧版）';
+      // 首次订阅：MD5 已校验通过的 index.js / index.config.js / custom-spiders 保留在磁盘上；
+      // 下次「重试启动 / 重启」直接从本地文件起，不用再下载 24MB。
+      await fs.promises.rm(swap.backup, { recursive: true, force: true }).catch(() => {});
+      const keptSites = (synced.sitesMeta || []).map(m => ({
+        key: m.key, type: m.type === 4 ? 4 : 3, name: m.name || m.key, filename: m.filename || '',
+        revision: m.revision || '', enabled: true, loaded: false,
+      }));
+      state = {
+        ...defaultState(),
+        url: cleanUrl,
+        enabled: true,
+        autoUpdate: oldState.autoUpdate !== false,
+        md5: synced.md5,
+        configMd5: synced.configMd5,
+        sourcesHash: synced.sourcesHash,
+        md5Url: urls.md5Url, bundleUrl: urls.bundleUrl, configUrl: urls.configUrl, sourcesUrl: urls.sourcesIndexUrl,
+        subscribedAt: oldState.subscribedAt || Date.now(),
+        lastCheckAt: oldState.lastCheckAt || 0,
+        lastUpdateAt: Date.now(),
+        lastCheckError: err.message.slice(0, 300),
+        lastError: msg,
+        sites: keptSites,
+        warnings: synced.warnings.slice(0, 20),
+      };
+      await saveState().catch(() => {});
+      err.message = msg + '（整包文件已保留，可直接点「重试启动」）';
       throw err;
     }
   }
@@ -675,10 +858,12 @@ function createCatpawBundle(opts = {}) {
     if (state.enabled === false) return { skipped: 'disabled' };
     const urls = deriveBundleUrls(state.url);
     let remoteMd5;
+    setPhase('md5', '检查更新（比对 MD5）…', null);
     try {
       const md5Buf = await fetchBuffer(urls.md5Url, { maxBytes: MAX_MD5_BYTES, timeoutMs: 20000, label: '读取 MD5 文件' });
       remoteMd5 = parseMd5Text(md5Buf.toString('utf8'));
       let remoteSourcesHash = state.sourcesHash || '';
+      setPhase('sources', '检查更新（比对源清单）…', null);
       try {
         const idxBuf = await fetchBuffer(urls.sourcesIndexUrl, { maxBytes: MAX_INDEX_BYTES, timeoutMs: 20000, label: '读取 sources/index.json' });
         remoteSourcesHash = sha1Hex(idxBuf);
@@ -690,8 +875,8 @@ function createCatpawBundle(opts = {}) {
       state.lastCheckAt = Date.now();
       if (!bundleChanged && !sourcesChanged) {
         state.lastCheckError = '';
+        if (runtime.child && runtime.port > 0) { runtime.error = ''; state.lastError = ''; }
         await saveState();
-        runtime.error = '';
         return { ok: true, upToDate: true, md5: state.md5, sites: state.sites.filter(s => s.loaded && s.enabled !== false).length, lastCheckAt: state.lastCheckAt };
       }
       runtime.busy = 'updating';
@@ -742,6 +927,22 @@ function createCatpawBundle(opts = {}) {
     return loopbackRequest(runtime.port, 'POST', pathname, payload === undefined ? {} : payload, timeoutMs);
   }
 
+  function currentPhase(running, busy) {
+    if (busy) {
+      return {
+        phase: runtime.phase || 'idle',
+        phaseLabel: runtime.phaseLabel || '处理中…',
+        progress: runtime.progress || null,
+      };
+    }
+    if (running) return { phase: 'ready', phaseLabel: '就绪', progress: null };
+    const err = String(runtime.error || state.lastError || state.lastCheckError || '').slice(0, 140);
+    if (!state.url) return err ? { phase: 'error', phaseLabel: err, progress: null } : { phase: 'idle', phaseLabel: '未订阅', progress: null };
+    if (state.enabled === false) return { phase: 'idle', phaseLabel: '已停用', progress: null };
+    if (err) return { phase: 'error', phaseLabel: err, progress: null };
+    return { phase: 'idle', phaseLabel: '已停止', progress: null };
+  }
+
   function panelState() {
     const sites = (state.sites || []).map(s => ({
       key: s.key, name: s.name || s.key, type: s.type || 3,
@@ -749,20 +950,25 @@ function createCatpawBundle(opts = {}) {
       enabled: s.enabled !== false, loaded: s.loaded !== false,
     }));
     const running = !!(runtime.child && runtime.port > 0);
+    const busy = !!runtime.busy || pendingOps > 0;
+    const ph = currentPhase(running, busy);
+    const hasLocalBundle = fs.existsSync(path.join(dir, 'index.js'));
     let status;
-    if (runtime.busy === 'updating' || runtime.busy === 'starting') status = 'updating';
-    else if (runtime.busy === 'checking') status = 'checking';
-    else if (!state.url) status = 'unconfigured';
+    if (runtime.busy === 'checking') status = 'checking';
+    else if (busy) status = 'updating';
+    else if (!state.url) status = (runtime.error || state.lastError) ? 'error' : 'unconfigured';
     else if (state.enabled === false) status = 'disabled';
     else if (running) status = 'running';
-    else if (runtime.error || state.lastCheckError) status = 'error';
+    else if (runtime.error || state.lastError || state.lastCheckError) status = 'error';
     else status = 'stopped';
     return {
       configured: !!state.url,
       url: state.url || '',
       enabled: !!state.url && state.enabled !== false,
       autoUpdate: state.autoUpdate !== false,
-      status, running,
+      status, running, busy,
+      phase: ph.phase, phaseLabel: ph.phaseLabel, progress: ph.progress,
+      hasLocalBundle,
       port: running ? runtime.port : 0,
       host: running ? (runtime.host || '127.0.0.1') : '',
       pid: running ? runtime.pid : 0,
@@ -774,7 +980,7 @@ function createCatpawBundle(opts = {}) {
       lastCheckAt: state.lastCheckAt || 0,
       lastUpdateAt: state.lastUpdateAt || 0,
       subscribedAt: state.subscribedAt || 0,
-      lastError: String(runtime.error || state.lastCheckError || '').slice(0, 400),
+      lastError: String(runtime.error || state.lastError || state.lastCheckError || '').slice(0, 400),
       checkError: String(state.lastCheckError || '').slice(0, 300),
       warnings: (state.warnings || []).slice(0, 8),
       logs: runtime.logs.slice(-8),
@@ -789,16 +995,28 @@ function createCatpawBundle(opts = {}) {
       if (!(await exists(path.join(dir, 'index.js')))) {
         runtime.busy = 'updating';
         try { await doSubscribe(state.url); }
-        catch (e) { runtime.error = String((e && e.message) || e).slice(0, 400); log('init 重新订阅失败:', e.message); }
+        catch (e) {
+          runtime.error = String((e && e.message) || e).slice(0, 400);
+          if (!state.lastError) { state.lastError = runtime.error; await saveState().catch(() => {}); }
+          log('init 重新订阅失败:', e.message);
+        }
         finally { runtime.busy = ''; }
         return panelState();
       }
       runtime.busy = 'starting';
+      setPhase('starting', '启动子进程（加载插件中）…', null);
       try {
         await doStartChild();
         await refreshSitesFromConfig();
+        runtime.error = '';
+        state.lastError = '';
+        state.lastCheckError = '';
+        await saveState();
+        setPhase('ready', '就绪', null);
       } catch (e) {
         runtime.error = String((e && e.message) || e).slice(0, 400);
+        state.lastError = runtime.error;
+        await saveState().catch(() => {});
         log('init 启动失败:', e.message);
         await doStopChild().catch(() => {});
       } finally { runtime.busy = ''; }
@@ -807,15 +1025,78 @@ function createCatpawBundle(opts = {}) {
   }
 
   async function subscribe(inputUrl) {
-    return queued('updating', async () => doSubscribe(inputUrl));
+    try {
+      const result = await queued('updating', async () => doSubscribe(inputUrl));
+      notifySettled(result);
+      return result;
+    } catch (e) {
+      notifySettled({ ok: false, error: String((e && e.message) || e).slice(0, 400) });
+      throw e;
+    }
+  }
+
+  // 非阻塞订阅：同步校验 URL（格式 / 字面量内网地址），立即返回，后台任务把进度写进 panelState
+  function startSubscribe(inputUrl) {
+    assertSubscribeUrlSync(inputUrl);
+    if (stopping) throw new CatpawBundleError('服务正在退出', 'stopping');
+    if (pendingSubscribe) return { started: true, alreadyRunning: true, bundle: panelState() };
+    pendingSubscribe = true;
+    runtime.error = '';
+    setPhase('md5', '校验 MD5…', null);
+    const task = queued('updating', async () => {
+      try { return await doSubscribe(String(inputUrl).trim()); }
+      finally { pendingSubscribe = false; }
+    });
+    task.then(
+      (result) => { notifySettled(result); },
+      (e) => {
+        const msg = String((e && e.message) || e).slice(0, 400);
+        if (!runtime.error) runtime.error = msg;
+        log('后台订阅失败：' + msg);
+        notifySettled({ ok: false, error: msg });
+      }
+    );
+    return { started: true, alreadyRunning: false, bundle: panelState() };
   }
 
   async function checkUpdate() {
-    return queued('checking', async () => {
-      if (!state.url) return { ok: false, skipped: 'not-configured', error: '还没有订阅整包' };
-      if (state.enabled === false) return { ok: false, skipped: 'disabled', error: '整包已停用' };
-      return doCheckUpdate();
+    try {
+      const result = await queued('checking', async () => {
+        if (!state.url) return { ok: false, skipped: 'not-configured', error: '还没有订阅整包' };
+        if (state.enabled === false) return { ok: false, skipped: 'disabled', error: '整包已停用' };
+        return doCheckUpdate();
+      });
+      notifySettled(result);
+      return result;
+    } catch (e) {
+      notifySettled({ ok: false, error: String((e && e.message) || e).slice(0, 400) });
+      throw e;
+    }
+  }
+
+  // 非阻塞检查更新：立即返回，后台对比 + 必要时更新，进度写进 panelState
+  function startCheckUpdate() {
+    if (!state.url) return { ok: false, started: false, alreadyRunning: false, skipped: 'not-configured', error: '还没有订阅整包', bundle: panelState() };
+    if (state.enabled === false) return { ok: false, started: false, alreadyRunning: false, skipped: 'disabled', error: '整包已停用', bundle: panelState() };
+    if (pendingCheck) return { ok: true, started: true, alreadyRunning: true, bundle: panelState() };
+    pendingCheck = true;
+    runtime.error = '';
+    setPhase('md5', '检查更新（比对 MD5）…', null);
+    const task = queued('checking', async () => {
+      try { return await doCheckUpdate(); }
+      finally { pendingCheck = false; }
     });
+    task.then(
+      (result) => { notifySettled(result); },
+      (e) => {
+        const msg = String((e && e.message) || e).slice(0, 400);
+        state.lastCheckError = msg;
+        saveState().catch(() => {});
+        log('后台检查更新失败：' + msg);
+        notifySettled({ ok: false, error: msg });
+      }
+    );
+    return { ok: true, started: true, alreadyRunning: false, bundle: panelState() };
   }
 
   async function autoCheckUpdate() {
@@ -834,19 +1115,29 @@ function createCatpawBundle(opts = {}) {
       if (!on) {
         await doStopChild();
         runtime.error = '';
+        state.lastError = '';
+        await saveState();
+        setPhase('idle', '已停用', null);
         return panelState();
       }
       runtime.error = '';
       runtime.restarts = 0;
       try {
         if (await exists(path.join(dir, 'index.js'))) {
+          setPhase('starting', '启动子进程（加载插件中）…', null);
           await doStartChild();
           await refreshSitesFromConfig();
+          state.lastError = '';
+          state.lastCheckError = '';
+          await saveState();
+          setPhase('ready', '就绪', null);
         } else {
           return await doSubscribe(state.url);
         }
       } catch (e) {
         runtime.error = String((e && e.message) || e).slice(0, 400);
+        state.lastError = runtime.error;
+        await saveState().catch(() => {});
         await doStopChild().catch(() => {});
         throw e;
       }
@@ -862,11 +1153,19 @@ function createCatpawBundle(opts = {}) {
       runtime.error = '';
       runtime.restarts = 0;
       await doStopChild();
+      setPhase('starting', '启动子进程（加载插件中）…', null);
       try {
         await doStartChild();
         await refreshSitesFromConfig();
+        state.lastError = '';
+        state.lastCheckError = '';
+        await saveState();
+        setPhase('ready', '就绪', null);
       } catch (e) {
-        runtime.error = String((e && e.message) || e).slice(0, 400);
+        const msg = String((e && e.message) || e).slice(0, 400);
+        runtime.error = msg;
+        state.lastError = msg;
+        await saveState().catch(() => {});
         await doStopChild().catch(() => {});
         throw e;
       }
@@ -891,6 +1190,7 @@ function createCatpawBundle(opts = {}) {
       runtime.error = '';
       runtime.logs = [];
       runtime.restarts = 0;
+      setPhase('idle', '未订阅', null);
       // 清空 data/catpaw-bundle（含 state.json、整包、源文件、default.db.json 等）
       try {
         const entries = await fs.promises.readdir(dir);
@@ -916,8 +1216,9 @@ function createCatpawBundle(opts = {}) {
 
   return {
     dir, stateFile, panelState, enabledSites, hasSite, callSite,
-    init, subscribe, checkUpdate, autoCheckUpdate, setEnabled, restart, setSiteEnabled, remove,
+    init, subscribe, startSubscribe, checkUpdate, startCheckUpdate, autoCheckUpdate, setEnabled, restart, setSiteEnabled, remove,
     stop, killSync,
+    setSettledHook: (fn) => { settledHook = typeof fn === 'function' ? fn : null; },
     _state: () => state,
     _runtime: () => runtime,
   };
