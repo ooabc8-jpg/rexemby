@@ -6,77 +6,15 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const vm = require('node:vm');
-const APP_VERSION = '0.7.27';
+const APP_VERSION = '0.7.25';
 // 更新源（manifest）默认地址：以后项目放 GitHub 后把「用户名」换成自己的账号即可，也可在面板里改
 const DEFAULT_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update.json';
-// 测试版通道清单：新版先只发到这里（作者自己切测试版先测），测好再同步到 update.json 推给正式版用户
-const BETA_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/shanelIlIlI/rexemby/main/update-beta.json';
 const { RexModule, PyModule } = require('./runtime');
 const { safeFetch } = require('./ssrf');
-const { createCatpaw } = require('./catpaw');
-const { createCatpawBundle } = require('./catpaw-bundle');
-const catpawBundleUi = require('./catpaw-bundle-ui-proxy');
 const { createCache } = require('./cache');
 const updater = require('./updater');
 const { panelHtml } = require('./panel');
-const { isHashed, hashPassword, verifyPassword, encryptSecret, decryptSecret, verifySubsonicToken } = require('./auth');
-
-// ---------- 播放账号内容分类权限（music / audiobook / video）与备注 ----------
-// 老账号没有 scopes 字段时默认三类全开，升级不掉权限。
-const SCOPE_KEYS = ['music', 'audiobook', 'video'];
-const SCOPE_DEFAULT = { music: true, audiobook: true, video: true };
-function normalizeNote(v) {
-  return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 60);
-}
-function normalizeScopes(v, base) {
-  const out = { ...SCOPE_DEFAULT };
-  if (base && typeof base === 'object') for (const k of SCOPE_KEYS) if (typeof base[k] === 'boolean') out[k] = base[k];
-  if (v && typeof v === 'object') for (const k of SCOPE_KEYS) if (typeof v[k] === 'boolean') out[k] = v[k];
-  return out;
-}
-function scopesValid(s) { return SCOPE_KEYS.some(k => s && s[k] !== false); }
-function ensureUserDefaults(u) {
-  if (!u) return u;
-  u.note = normalizeNote(u.note);
-  u.scopes = normalizeScopes(u.scopes, SCOPE_DEFAULT);
-  return u;
-}
-function scopeAllows(user, key) {
-  if (!user || !user.scopes) return true;
-  return user.scopes[key] !== false;
-}
-function libraryScopeOf(lib) {
-  if (!lib) return 'music';
-  const id = String(lib.id || '');
-  if (lib.catpaw || lib.kind === 'catpaw' || lib.collectionType === 'movies' || lib.collectionType === 'tvshows' ||
-      lib.mediaType === 'movies' || lib.mediaType === 'tvshows' || id.startsWith('lib-cat-') || id.startsWith('lib-catb-')) return 'video';
-  if (lib.collectionType === 'audiobooks' || id === 'lib-audiobook' || id === 'lib-podcast') return 'audiobook';
-  if (Array.isArray(lib.moduleIds) && lib.moduleIds.length) {
-    const cts = lib.moduleIds.map(mid => modules[mid]?.metadata?.contentType || '').filter(Boolean);
-    if (cts.length && cts.every(ct => ct === 'audiobook' || ct === 'podcast')) return 'audiobook';
-  }
-  return 'music';
-}
-function userAllowsLibrary(user, lib) {
-  if (!user || !user.scopes || !lib) return true;
-  return user.scopes[libraryScopeOf(lib)] !== false;
-}
-function itemScopeOf(rec) {
-  if (!rec) return '';
-  const lib = allLibraries().find(l => l.id === rec.libraryId);
-  if (lib) return libraryScopeOf(lib);
-  if (rec.catpaw || rec.kind === 'vod' || rec.kind === 'class' || rec.kind === 'season' || rec.kind === 'ep') return 'video';
-  if (rec.moduleId) {
-    const ct = modules[rec.moduleId]?.metadata?.contentType;
-    if (ct === 'audiobook' || ct === 'podcast') return 'audiobook';
-  }
-  return 'music';
-}
-function userAllowsRecord(user, rec) {
-  if (!user || !user.scopes || !rec) return true;
-  const scope = itemScopeOf(rec);
-  return scope ? user.scopes[scope] !== false : true;
-}
+const { isHashed, hashPassword, verifyPassword } = require('./auth');
 
 const ROOT = path.join(__dirname, '..');
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
@@ -98,7 +36,7 @@ try {
 
 // ---------- 配置 ----------
 const CONFIG_FILE = path.join(DATA, 'config.json');
-let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, moduleTitles: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] }, updateChannel: 'stable', bundle: { md5Url: '', encUrl: '', decryptUrl: '', state: {} } };
+let config = { users: [{ id: 'user-admin', name: 'admin', password: 'admin' }], modules: {}, comboLibraries: [], customModules: {}, moduleTitles: {}, preloadNext: true, ckLoginUrl: 'http://127.0.0.1:3900', ckLoginKey: '', moduleUpdate: { lastCheck: null, results: [] }, bundle: { md5Url: '', encUrl: '', decryptUrl: '', state: {} } };
 try { config = { ...config, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { /* first run */ }
 // 异步合并落盘：同步 writeFileSync+JSON.stringify 大对象会阻塞事件循环，
 // NAS 上浏览/预热时频繁触发会让 /panel、/System/Info/Public 一起超时。
@@ -122,12 +60,6 @@ function makeSaver(file, getObj, opts = {}) {
   };
 }
 const saveConfig = makeSaver(CONFIG_FILE, () => config, { pretty: true, mode: 0o600 });
-// ---------- 猫源（CatPawOpen 单文件 JS 视频源 + 整包 .md5 订阅）----------
-config.catpaw ||= { sources: [] };
-const catpawBundle = createCatpawBundle({ dataDir: DATA, rootDir: ROOT, safeFetch, log: (...a) => console.log('[catpaw-bundle]', ...a) });
-const catpaw = createCatpaw({ dataDir: DATA, rootDir: ROOT, safeFetch, getConfig: () => config, saveConfig, log: (...a) => console.log('[catpaw]', ...a), bundle: catpawBundle });
-// 后台异步订阅 / 更新结束后清掉 catb-* 路由与取址缓存
-catpawBundle.setSettledHook(() => { try { catpaw.clearBundleCaches(); } catch { /* ignore */ } });
 // 面板密码只存 scrypt 哈希；旧明文配置启动时自动迁移
 let panelPasswordHash = '';
 if (process.env.PANEL_PASSWORD) {
@@ -144,23 +76,14 @@ if (process.env.PANEL_PASSWORD) {
   console.log('[rexemby] panel password generated, saved to data/panel-password.txt');
 }
 const verifyPanelPassword = pw => verifyPassword(String(pw ?? '').trim(), panelPasswordHash);
-// 播放账号密码同样只存哈希，旧明文自动迁移（同时生成 AES-256-GCM subSecret 供 Subsonic t+s 校验）
-for (const u of config.users || []) {
-  if (u.password && !isHashed(u.password)) { u._plainPw = u.password; u.password = hashPassword(u.password); }
-  ensureUserDefaults(u);
-}
+// 播放账号密码同样只存哈希，旧明文自动迁移
+for (const u of config.users || []) if (u.password && !isHashed(u.password)) { u.subsonicPassword = u.password; u.password = hashPassword(u.password); }
 function hasDefaultAdmin() {
   const admin = (config.users || []).find(u => u.name === 'admin');
   return !!admin && verifyPassword('admin', admin.password);
 }
 saveConfig();
 const TOKEN_SECRET = config.tokenSecret || (config.tokenSecret = crypto.randomBytes(32).toString('hex'), saveConfig(), config.tokenSecret);
-function setUserPassword(user, pw) { user.password = hashPassword(pw); user.subSecret = encryptSecret(pw, TOKEN_SECRET); }
-for (const u of config.users || []) if (u._plainPw != null) { u.subSecret = encryptSecret(u._plainPw, TOKEN_SECRET); delete u._plainPw; }
-function captureUserPassword(user, pw) {
-  if (!user || pw == null) return;
-  if (decryptSecret(user.subSecret, TOKEN_SECRET) !== String(pw)) { user.subSecret = encryptSecret(pw, TOKEN_SECRET); saveConfig(); }
-}
 function safeEqual(a, b) {
   const ba = Buffer.from(String(a ?? '')), bb = Buffer.from(String(b ?? ''));
   return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
@@ -443,12 +366,141 @@ async function checkBundleUpdate() {
 
 // 官方应用图标（App Store 官方图标）：能换官方的模块优先用官方，其余用模块自带图标
 const OFFICIAL_MODULE_ICONS = {
-  'xiaen.fanqiechangting': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/52/b5/c9/52b5c939-bbc6-1d3b-8d9b-671b28459ea0/AppIcon-0-0-1x_U007ephone-0-6-0-85-220.png/256x256bb.jpg',
-  'xiaen.ximalaya': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/b4/02/68/b40268df-ab7d-8a16-b13a-b1d356c3f067/AppIcon-0-0-1x_U007emarketing-0-8-0-sRGB-85-220.png/256x256bb.jpg',
-  'forward.missevan.audio': 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/85/d5/b8/85d5b8ea-a175-41bc-99d6-9cd2ef528c15/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/256x256bb.jpg',
-  'xiaen.podcast': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/5c/81/5a/5c815a55-9527-cd1d-447e-0ae63055a66b/podcastsCalistoga-0-0-1x_U007epad-0-1-0-85-220.png/256x256bb.jpg',
+  'xiaen.music': 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/ef/cf/1e/efcf1ef2-c20a-0363-c9eb-4f1de6bad7ec/musicValkyrie-0-0-1x_U007epad-0-1-0-85-220.png/512x512bb.jpg',
+  'xiaen.fanqiechangting': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/52/b5/c9/52b5c939-bbc6-1d3b-8d9b-671b28459ea0/AppIcon-0-0-1x_U007ephone-0-6-0-85-220.png/512x512bb.jpg',
+  'xiaen.ximalaya': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/b4/02/68/b40268df-ab7d-8a16-b13a-b1d356c3f067/AppIcon-0-0-1x_U007emarketing-0-8-0-sRGB-85-220.png/512x512bb.jpg',
+  'forward.missevan.audio': 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/85/d5/b8/85d5b8ea-a175-41bc-99d6-9cd2ef528c15/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/512x512bb.jpg',
+  'xiaen.podcast': 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/5c/81/5a/5c815a55-9527-cd1d-447e-0ae63055a66b/podcastsCalistoga-0-0-1x_U007epad-0-1-0-85-220.png/512x512bb.jpg',
 };
 function moduleIcon(id) { if (OFFICIAL_MODULE_ICONS[id]) return OFFICIAL_MODULE_ICONS[id]; const m = modules[id]?.metadata || {}; return String(m.icon || m.iconurl || m.iconUrl || '').trim(); }
+// 库封面：取库内第一个有图标的模块；Primary/Thumb/Backdrop 同图，Rex 大卡片认 Backdrop
+// 分区封面（本地补丁 2026-12-29）：分区库原取 xiaen.music 模块图标，58 个分区全是同一个音符。
+// 改取分区内第一条子条目的真实封面；没浏览过的分区后台预热拉一次（并发 3，每分区每小时最多一次）。
+const entryCoverCache = new Map();
+const entryCoverWarm = new Map();
+const entryCoverQueue = [];
+let entryCoverRunning = 0;
+function entryCover(entryId) {
+  const hit = entryCoverCache.get(entryId);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.cover;
+  const parentId = 'rx-entry-' + sha('xiaen.music|' + entryId);
+  const icon = moduleIcon('xiaen.music');
+  const covers = [];
+  for (const rec of Object.values(registry)) {
+    if (rec.parentId !== parentId) continue;
+    const cover = posterOf(rec.raw || {});
+    if (!cover || cover === icon) continue;
+    covers.push([Number(rec.order ?? 9999), cover]);
+  }
+  covers.sort((a, b) => a[0] - b[0]);
+  let uniq = [...new Set(covers.map(c => c[1]))];
+  // 酷狗图常下载失败出占位 SVG，有替代就不选
+  const nonKg = uniq.filter(c => !c.includes('imge.kugou.com'));
+  if (nonKg.length) uniq = nonKg;
+  // 避开多分区共用的图（榜单图标等）：按全库出现频次升序，低频里按 entryId 哈希选
+  const freq = entryCoverFreq();
+  uniq.sort((a, b) => (freq.get(a) || 0) - (freq.get(b) || 0));
+  const pool = uniq.slice(0, 5);
+  const best = pool.length ? pool[parseInt(sha(entryId).slice(0, 4), 16) % pool.length] : '';
+  entryCoverCache.set(entryId, { cover: best, at: Date.now() });
+  if (!best) warmEntryCover(entryId, parentId);
+  return best;
+}
+let entryCoverFreqCache = { at: 0, map: new Map() };
+function entryCoverFreq() {
+  if (Date.now() - entryCoverFreqCache.at < 10 * 60 * 1000) return entryCoverFreqCache.map;
+  const map = new Map(); const seen = new Set();
+  for (const rec of Object.values(registry)) {
+    if (!String(rec.parentId || '').startsWith('rx-entry-')) continue;
+    const cover = posterOf(rec.raw || {});
+    if (!cover) continue;
+    const key = rec.parentId + '|' + cover;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    map.set(cover, (map.get(cover) || 0) + 1);
+  }
+  entryCoverFreqCache = { at: Date.now(), map };
+  return map;
+}
+function warmEntryCover(entryId, parentId) {
+  const last = entryCoverWarm.get(entryId) || 0;
+  if (Date.now() - last < 3600 * 1000) return;
+  entryCoverWarm.set(entryId, Date.now());
+  entryCoverQueue.push([entryId, parentId]);
+  pumpEntryCoverQueue();
+}
+function pumpEntryCoverQueue() {
+  while (entryCoverRunning < 3 && entryCoverQueue.length) {
+    const [entryId, parentId] = entryCoverQueue.shift();
+    const rec = registry[parentId];
+    if (!rec) continue;
+    entryCoverRunning++;
+    entryItems(rec, '', '', '')
+      .then(() => entryCoverCache.delete(entryId))
+      .catch(() => {})
+      .finally(() => { entryCoverRunning--; pumpEntryCoverQueue(); });
+  }
+}
+function libIcon(lib) {
+  if (lib.entryId) { const c = entryCover(lib.entryId); if (c) return c; }
+  // 音乐总库封面（本地补丁 2026-12-29）：lib-music 原取 xiaen.music 模块图标（音符），
+  // 改取一个分区的真实封面（优先精选歌单），与分区封面补丁同源。
+  if (lib.id === 'lib-music') {
+    const entries = musicEntries();
+    const pref = entries.find(e => e.title === '精选歌单') || entries[0];
+    for (const e of [pref, ...entries]) { if (!e) continue; const c = entryCover(e.id); if (c) return c; }
+  }
+  const icon = (lib.moduleIds || []).map(moduleIcon).find(Boolean) || '';
+  // 听书平台库封面防撞（本地补丁 2026-12-29）：275听书与听友FM 模块图标相同，
+  // 图标与其它听书平台重复时改取本平台一本书的真实封面（按库 id 哈希选，缓存）。
+  if ((lib.audioPlatform || lib.id === 'lib-audiobook') && icon) {
+    const dup = lib.id === 'lib-audiobook' || Object.keys(modules).some(id => id !== lib.moduleIds[0]
+      && modules[id]?.metadata?.contentType === 'audiobook' && moduleIcon(id) === icon);
+    if (dup) {
+      const hit = audioLibCoverCache.get(lib.id);
+      if (hit && Date.now() - hit.at < 3600 * 1000) return hit.cover || icon;
+      const covers = [];
+      for (const rec of Object.values(registry)) {
+        if (rec.entryId) continue;
+        if (lib.id === 'lib-audiobook'
+          ? modules[rec.moduleId]?.metadata?.contentType !== 'audiobook'
+          : rec.moduleId !== lib.moduleIds[0]) continue;
+        const c = posterOf(rec.raw || '');
+        if (c && c !== icon && !covers.includes(c)) covers.push(c);
+        if (covers.length >= 50) break;
+      }
+      const cover = covers.length ? covers[parseInt(sha(lib.id).slice(0, 4), 16) % covers.length] : '';
+      audioLibCoverCache.set(lib.id, { cover, at: Date.now() });
+      if (cover) return cover;
+    }
+  }
+  return icon;
+}
+const audioLibCoverCache = new Map();
+function libImageFields(lib) { const tag = sha(libIcon(lib) || lib.id).slice(0, 12); return { ImageTags: { Primary: tag, Thumb: tag }, BackdropImageTags: [tag], PrimaryImageAspectRatio: 1 }; }
+// Emby 收藏/歌单虚拟库（本地补丁 2026-12-28）：Rex 收藏行只查 Movie/Series 类型，
+// 我们的条目是 MusicAlbum/Audio，不给独立入口收藏永远看不到。只在 Emby Views 出现，不进 allLibraries。
+function embyExtraLibraries() {
+  return [
+    { id: 'lib-favorites', name: '我的收藏', collectionType: 'music', moduleIds: ['xiaen.music'] },
+    { id: 'lib-playlists', name: '播放列表', collectionType: 'music', moduleIds: ['xiaen.music'] },
+  ];
+}
+function embyFavoriteItems(userId, serverUrl, token) {
+  return starredRecs().map(rec => toEmbyItem(rec, userId, serverUrl, token));
+}
+function embyPlaylistItem(pl, userId) {
+  const count = pl.id === 'rx-favorites' ? favoriteEntries().length : (pl.songIds || []).length;
+  const icon = moduleIcon('xiaen.music');
+  return { Name: pl.name, ServerId: SERVER_ID, Id: pl.id, Type: 'Playlist', IsFolder: true,
+    ParentId: 'lib-playlists', ChildCount: count, RecursiveItemCount: count,
+    ImageTags: { Primary: sha(icon || pl.id).slice(0, 12) },
+    UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: pl.id === 'rx-favorites', Played: false } };
+}
+function embyPlaylistListItems(userId) {
+  return [embyPlaylistItem({ id: 'rx-favorites', name: '我的收藏' }, userId),
+    ...(config.playlists || []).map(pl => embyPlaylistItem(pl, userId))];
+}
 function musicEntries() {
   const mod = modules['xiaen.music'];
   return (mod?.metadata.modules || []).filter(e => e.type !== 'stream' && e.type !== 'subtitle');
@@ -461,7 +513,15 @@ function baseLibraries() {
     { id: 'lib-music', name: '音乐', collectionType: 'music', moduleIds: ['xiaen.music'] },
     // 每个音乐分区独立成库，客户端首页一排一个分区
     ...musicEntries().map(e => ({ id: 'lib-entry-' + e.id, name: e.title, collectionType: 'music', moduleIds: ['xiaen.music'], entryId: e.id })),
-    { id: 'lib-audiobook', name: '有声书', collectionType: 'audiobooks', moduleIds: audioIds },
+    { id: 'lib-audiobook', name: '有声书', collectionType: 'music', moduleIds: audioIds },
+    // 听书平台独立成库（本地补丁 2026-12-29）：Emby 原只有合并的「有声书」一个库，
+    // 教程说每平台独立媒体库。保留合并总库（ABS abs-audiobook 仍引用它），
+    // 每个已加载平台再拆一个独立库，封面取各平台模块图标。
+    ...audioIds.filter(mid => enabledModule(mid)).map(mid => ({
+      id: 'lib-audio-' + mid.replace(/[^A-Za-z0-9]+/g, '-'),
+      name: clean((modules[mid]?.metadata?.title || mid).replace(/^xn·/, '')),
+      collectionType: 'music', moduleIds: [mid], audioPlatform: true,
+    })),
     { id: 'lib-podcast', name: '播客', collectionType: 'music', moduleIds: ['xiaen.podcast'] },
   ];
 }
@@ -486,9 +546,7 @@ function allLibraries() {
   }));
   const base = baseLibraries();
   const baseModuleIds = new Set(base.flatMap(l => l.moduleIds));
-  // 猫源视频库：每个启用的猫源（单源或整包站点）一个 movies 库（库根是源 /home 的分类）
-  const catLibs = catpaw.enabledSources().map(s => ({ id: s.libId || ('lib-cat-' + s.key), name: '猫源 · ' + (s.name || s.key), collectionType: 'movies', moduleIds: [], catpaw: true, catpawKey: s.key }));
-  return [...base, ...combos, ...customs, ...bundleLibs.filter(l => !baseModuleIds.has(l.moduleIds[0])), ...catLibs];
+  return [...base, ...combos, ...customs, ...bundleLibs.filter(l => !baseModuleIds.has(l.moduleIds[0]))];
 }
 
 // ---------- 条目注册表（ID 稳定，落盘） ----------
@@ -505,9 +563,8 @@ function pruneRegistry(limit = 120000) {
   for (const perUser of Object.values(userData || {})) for (const [id, d] of Object.entries(perUser || {})) if (d.favorite || Number(d.position || 0) > 0) keep.add(id);
   for (const pl of config.playlists || []) for (const id of pl.songIds || []) keep.add(String(id).split('~')[0]);
   const candidates = ids.filter(id => !keep.has(id) && !registry[id].entryId).sort((a, b) => (registry[a].at || 0) - (registry[b].at || 0));
-  let remaining = ids.length;
   let removed = 0;
-  for (const id of candidates) { if (remaining <= limit) break; delete registry[id]; remaining--; removed++; }
+  for (const id of candidates) { if (Object.keys(registry).length <= limit) break; delete registry[id]; removed++; }
   if (removed) { saveRegistry(); console.log('[registry] pruned', removed, 'old items'); }
   return removed;
 }
@@ -705,7 +762,7 @@ function saveResume(userId, itemId, seconds, duration = 0, opts = {}) {
   d.lastPlayed = Date.now(); if (finished) d.played = true;
   if (registry[itemId]) d.snapshot = snapshotOf(registry[itemId]);
   const libId = registry[itemId]?.libraryId;
-  if (d.absProgress || libId === 'lib-audiobook' || libId === 'lib-podcast' || opts.abs) {
+  if (d.absProgress || libId === 'lib-audiobook' || String(libId || '').startsWith('lib-audio-') || libId === 'lib-podcast' || opts.abs) {
     const prev = d.absProgress || {};
     d.absProgress = { episodeId: d.resume.episodeId, currentTime: d.resume.seconds, duration: dur || prev.duration || 0,
       progress: (dur || prev.duration) > 0 ? Math.min(1, d.resume.seconds / (dur || prev.duration)) : (finished ? 1 : 0),
@@ -780,7 +837,7 @@ async function restoreBackup(payload) {
   preloadStats = { triggered: 0, hits: 0, last: [], ...(payload.preloadStats || {}) };
   downloadIndex = payload.downloadIndex || {};
   if (config.panelPassword) { panelPasswordHash = isHashed(config.panelPassword) ? config.panelPassword : hashPassword(config.panelPassword); config.panelPassword = panelPasswordHash; }
-  for (const u of config.users || []) if (u.password && !isHashed(u.password)) u.password = hashPassword(u.password);
+  for (const u of config.users || []) if (u.password && !isHashed(u.password)) { u.subsonicPassword = u.password; u.password = hashPassword(u.password); }
   const storageDir = path.join(DATA, 'storage'); fs.mkdirSync(storageDir, { recursive: true });
   for (const [f, text] of Object.entries(payload.storage || {})) {
     if (/^[A-Za-z0-9._-]+\.json$/.test(f) && typeof text === 'string') await fs.promises.writeFile(path.join(storageDir, f), text, { mode: 0o600 });
@@ -896,7 +953,7 @@ function toEmbyItem(rec, userId, serverUrl, token) {
   else if (artist) type = 'MusicArtist';
   else if (song) type = 'Audio';
   else if (raw.mediaType === 'playlist') type = 'Playlist';
-  else if (lib?.id === 'lib-audiobook') type = 'AudioBook';
+  else if (lib?.id === 'lib-audiobook') type = 'MusicAlbum';
   else type = 'MusicAlbum';
   const peoples = Array.isArray(raw.peoples) ? raw.peoples : [];
   const artistNames = peoples.map(p => clean(p.title || p.name)).filter(Boolean);
@@ -919,6 +976,7 @@ function toEmbyItem(rec, userId, serverUrl, token) {
     Artists: artistNames.length ? artistNames : undefined,
     AlbumArtist: artistNames[0],
     Album: clean(raw.albumName) || undefined,
+    ...(song && rec.parentId ? { AlbumId: rec.parentId } : {}),
     IndexNumber: Number(raw.episode || raw.episodeNumber || raw.index) || undefined,
     LocationType: 'FileSystem',
     CanDelete: false, CanDownload: !!song,
@@ -1046,8 +1104,8 @@ function libraryRootItems(lib, userId) {
       if (entry.type === 'stream' || entry.type === 'subtitle' || /^(login|logout)-/.test(entry.id)) continue;
       if (lib.entryId && entry.id !== lib.entryId) continue;
       const id = 'rx-entry-' + sha(moduleId + '|' + entry.id);
-      const icon = moduleIcon(moduleId);
-      registry[id] = { ...(registry[id] || {}), id, moduleId, libraryId: lib.id, entryId: entry.id, parentId: lib.id, raw: { title: (lib.moduleIds.length > 1 ? mod.metadata.title.replace(/^xn·/, '') + ' · ' : '') + entry.title, coverUrl: (registry[id]?.raw?.coverUrl && registry[id].raw.coverUrl !== icon) ? registry[id].raw.coverUrl : icon } };
+      const icon = (moduleId === 'xiaen.music' ? entryCover(entry.id) : '') || moduleIcon(moduleId);
+      registry[id] = { ...(registry[id] || {}), id, moduleId, libraryId: lib.id, entryId: entry.id, parentId: lib.id, raw: { title: (lib.moduleIds.length > 1 ? mod.metadata.title.replace(/^xn·/, '') + ' · ' : '') + entry.title, coverUrl: (moduleId === 'xiaen.music' && entryCover(entry.id)) || ((registry[id]?.raw?.coverUrl && registry[id].raw.coverUrl !== moduleIcon(moduleId)) ? registry[id].raw.coverUrl : icon) } };
       items.push({
         Name: registry[id].raw.title, ServerId: SERVER_ID, Id: id, Type: 'Playlist',
         IsFolder: true, ParentId: lib.id, CollectionType: lib.collectionType,
@@ -1531,7 +1589,7 @@ async function streamResource(req, res, rec) {
   return res.end();
 }
 
-function resumeItems(userId, serverUrl, token, parentId, reqUser) {
+function resumeItems(userId, serverUrl, token, parentId) {
   const ids = new Set();
   for (const perUser of Object.values(userData)) for (const id of Object.keys(perUser || {})) ids.add(id);
   const out = [];
@@ -1539,15 +1597,13 @@ function resumeItems(userId, serverUrl, token, parentId, reqUser) {
     const rec = registry[itemId];
     if (!rec || rec.entryId) continue;
     if (parentId && rec.libraryId !== parentId) continue;
-    if (!userAllowsRecord(reqUser, rec)) continue;
     const r = latestResume(itemId);
     if (r?.seconds > 0) out.push({ rec, at: r.updatedAt || 0 });
   }
   return out.sort((a, b) => b.at - a.at).map(x => toEmbyItem(x.rec, userId, serverUrl, token));
 }
-function latestItems(userId, serverUrl, token, parentId, limit, reqUser) {
-  const allowed = allLibraries().filter(l => userAllowsLibrary(reqUser, l));
-  const libs = parentId ? allowed.filter(l => l.id === parentId) : allowed;
+function latestItems(userId, serverUrl, token, parentId, limit) {
+  const libs = parentId ? allLibraries().filter(l => l.id === parentId) : allLibraries();
   const recent = Object.values(registry)
     .filter(r => r.at && !r.entryId && libs.some(l => l.id === r.libraryId))
     .sort((a, b) => b.at - a.at).slice(0, limit)
@@ -1698,232 +1754,6 @@ function publicUser(u) {
   return { Id: u.id, Name: u.name, ServerId: SERVER_ID, HasPassword: true, Policy: { IsAdministrator: u.name === 'admin', EnableMediaPlayback: true } };
 }
 
-// ---------- 猫源视频（CatPawOpen）→ Emby 映射与播放代理 ----------
-const CAT_VIDEO_MIME = { m3u8: 'application/vnd.apple.mpegurl', mp4: 'video/mp4', flv: 'video/x-flv', webm: 'video/webm', mkv: 'video/x-matroska', mov: 'video/quicktime', ts: 'video/mp2t', m4v: 'video/mp4', avi: 'video/x-msvideo' };
-// 分类列表只有备注没有集数：备注带「30集/全30/更新至/第2季」就先标 Series，点开详情后以实际集数为准
-function catLooksSeries(remarks) { return /\d+\s*集|全\s*\d+\s*集?|更新至|更新到|连载|第\s*\d+\s*[季部]|Season\s*\d+/i.test(String(remarks || '')); }
-function catUserDataOf(userId, id) {
-  const d = userData[userId]?.[id] || {};
-  return {
-    PlaybackPositionTicks: Math.round(Number(latestResume(id)?.seconds || 0) * TICKS),
-    PlayCount: Number(d.playCount || 0), IsFavorite: !!favoriteAtOf(id), Played: !!d.played,
-    LastPlayedDate: d.lastPlayed ? new Date(d.lastPlayed).toISOString() : undefined,
-  };
-}
-function catItemToEmby(rec, userId, serverUrl, token) {
-  if (!rec) return null;
-  const base = { ServerId: SERVER_ID, Id: rec.id, UserData: catUserDataOf(userId, rec.id) };
-  if (rec.kind === 'class') {
-    return { ...base, Name: clean(rec.name) || rec.typeId || '分类', Type: 'Folder', IsFolder: true, ParentId: rec.parentId, CollectionType: 'movies', ImageTags: { Primary: sha(rec.id).slice(0, 12) } };
-  }
-  if (rec.kind === 'season') {
-    const series = catpaw.getItem(rec.seriesId);
-    const n = (rec.episodeIds || []).length;
-    return { ...base, Name: clean(rec.name) || '第 1 季', Type: 'Season', IsFolder: true, ParentId: rec.parentId, SeriesId: rec.seriesId,
-      SeriesName: series ? clean(series.name) : undefined, IndexNumber: Number(rec.index) || 1, ChildCount: n, RecursiveItemCount: n,
-      ImageTags: { Primary: sha(rec.pic || rec.id).slice(0, 12) } };
-  }
-  if (rec.kind === 'ep') {
-    const series = catpaw.getItem(rec.seriesId);
-    const season = catpaw.getItem(rec.seasonId);
-    return { ...base, Name: clean(rec.name) || ('第' + (rec.index || 1) + '集'), Type: 'Episode', MediaType: 'Video', IsFolder: false, ParentId: rec.parentId,
-      SeriesId: rec.seriesId, SeriesName: series ? clean(series.name) : undefined, SeasonId: rec.seasonId, SeasonName: season ? clean(season.name) : '第 1 季',
-      IndexNumber: Number(rec.index) || 1, ParentIndexNumber: 1,
-      Overview: clean(series?.overview) || undefined, ProductionYear: Number(String(series?.year || '').match(/\d{4}/)?.[0]) || undefined,
-      ImageTags: { Primary: sha(rec.pic || series?.pic || rec.id).slice(0, 12) }, LocationType: 'FileSystem', CanDelete: false, CanDownload: false };
-  }
-  // kind === 'vod'：多集 → Series，单集/无集 → Movie
-  const isSeries = rec.detailAt ? !!rec.isSeries : catLooksSeries(rec.remarks);
-  const year = Number(String(rec.year || '').match(/\d{4}/)?.[0]) || undefined;
-  const people = [];
-  for (const n of String(rec.director || '').split(/[\/,，、]/).map(s => s.trim()).filter(Boolean).slice(0, 3)) people.push({ Name: n, Type: 'Director' });
-  for (const n of String(rec.actor || '').split(/[\/,，、]/).map(s => s.trim()).filter(Boolean).slice(0, 12)) people.push({ Name: n, Type: 'Actor' });
-  const item = {
-    ...base, Name: clean(rec.name) || '未命名', Type: isSeries ? 'Series' : 'Movie', MediaType: 'Video', IsFolder: isSeries,
-    ParentId: rec.parentId, Overview: clean(rec.overview) || undefined, ProductionYear: year,
-    Genres: rec.typeName ? [clean(rec.typeName)] : [], Taglines: rec.remarks ? [clean(rec.remarks)] : undefined,
-    ...(people.length ? { People: people } : {}),
-    ImageTags: { Primary: sha(rec.pic || rec.id).slice(0, 12) }, LocationType: 'FileSystem', CanDelete: false, CanDownload: false,
-  };
-  if (isSeries) { item.ChildCount = rec.seasonId ? (catpaw.getItem(rec.seasonId) ? 1 : 0) : 0; item.RecursiveItemCount = rec.episodeCount || undefined; }
-  return item;
-}
-function catVideoSource(rec, serverUrl, token, resolved) {
-  const streamUrl = serverUrl + '/emby/Videos/' + rec.id + '/stream?api_key=' + encodeURIComponent(token) + '&MediaSourceId=' + rec.id;
-  const container = (resolved && resolved.container) || 'm3u8';
-  return {
-    Id: rec.id + '-src-0', ItemId: rec.id, Name: (resolved && resolved.name) || '猫源线路', Protocol: 'Http', Type: 'Default',
-    Container: container, IsRemote: true, Path: streamUrl, DirectStreamUrl: streamUrl,
-    SupportsDirectPlay: true, SupportsDirectStream: true, SupportsTranscoding: false,
-    IsInfiniteStream: false, RequiresOpening: false, RequiresClosing: false, RequiresLooping: false,
-    RequiredHttpHeaders: {},
-    MediaStreams: [
-      { Index: 0, Type: 'Video', IsDefault: true, Codec: container === 'm3u8' ? 'h264' : container, DisplayTitle: container.toUpperCase() },
-      { Index: 1, Type: 'Audio', IsDefault: true, Codec: 'aac', DisplayTitle: 'AAC' },
-    ],
-    DefaultAudioStreamIndex: 1, DefaultVideoStreamIndex: 0,
-  };
-}
-async function catHomeClasses(key) {
-  try { return await catpaw.home(key); }
-  catch (e) { console.error('[catpaw] home failed', key, e.message); return []; }
-}
-async function catSearchItems(key, keyword, userId, serverUrl, token) {
-  try {
-    const r = await catpaw.search(key, keyword, 1);
-    return r.list.map(rec => catItemToEmby(rec, userId, serverUrl, token)).filter(Boolean);
-  } catch (e) { console.error('[catpaw] search failed', key, e.message); return []; }
-}
-// 限并发小工具：整包订阅后可能有几十个猫源库，全局搜索有限并发跑完
-async function mapLimit(list, limit, fn) {
-  const out = new Array(list.length);
-  let idx = 0;
-  const n = Math.min(Math.max(1, limit), Math.max(1, list.length));
-  await Promise.all(Array.from({ length: n }, async () => {
-    for (;;) {
-      const i = idx++;
-      if (i >= list.length) return;
-      out[i] = await fn(list[i], i);
-    }
-  }));
-  return out;
-}
-async function catCategoryItems(classRec, ctx) {
-  const { start = 0, limit = 200, userId, serverUrl, token } = ctx;
-  const first = await catpaw.category(classRec.key, classRec.typeId, 1);
-  const pageSize = Math.max(1, Number(first.limit) || first.list.length || 30);
-  const startPage = Math.floor(start / pageSize) + 1;
-  const endPage = Math.max(startPage, Math.floor((start + Math.max(1, limit) - 1) / pageSize) + 1);
-  let recs = [];
-  let lastLen = 0;
-  for (let p = startPage; p <= endPage && p < startPage + 8; p++) {
-    const r = p === 1 ? first : await catpaw.category(classRec.key, classRec.typeId, p);
-    lastLen = r.list.length;
-    if (!r.list.length) { lastLen = 0; break; }
-    recs = recs.concat(r.list);
-    if (r.list.length < pageSize) break;
-  }
-  const offset = start - (startPage - 1) * pageSize;
-  const slice = recs.slice(offset, offset + limit);
-  const hasMore = lastLen >= pageSize && recs.length >= offset + limit;
-  return { items: slice.map(r => catItemToEmby(r, userId, serverUrl, token)).filter(Boolean), total: start + slice.length + (hasMore ? pageSize : 0) };
-}
-async function catChildrenItems(rec, ctx) {
-  if (rec.kind === 'class') return (await catCategoryItems(rec, ctx)).items;
-  if (rec.kind === 'season') return catpaw.episodesOf(rec).map(r => catItemToEmby(r, ctx.userId, ctx.serverUrl, ctx.token)).filter(Boolean);
-  if (rec.kind === 'vod') {
-    try { await catpaw.ensureDetail(rec.key, rec.vodId); }
-    catch (e) { console.error('[catpaw] detail failed', rec.key, rec.vodId, e.message); }
-    const cur = catpaw.getItem(rec.id) || rec;
-    if (cur.isSeries) return catpaw.seasonsOf(cur).map(r => catItemToEmby(r, ctx.userId, ctx.serverUrl, ctx.token)).filter(Boolean);
-    return [];
-  }
-  return [];
-}
-async function catDetailItem(rec, userId, serverUrl, token) {
-  if (rec.kind === 'vod' && (!rec.detailAt || Date.now() - rec.detailAt > 10 * 60 * 1000)) {
-    try { await catpaw.ensureDetail(rec.key, rec.vodId); }
-    catch (e) { console.error('[catpaw] detail failed', rec.key, rec.vodId, e.message); }
-    rec = catpaw.getItem(rec.id) || rec;
-  }
-  return catItemToEmby(rec, userId, serverUrl, token);
-}
-// HLS 代理：把 m3u8 里的分片 / 子清单 / 密钥 URI 都改写成走本服务 /emby/Videos/{id}/proxy
-function catB64Url(s) { return Buffer.from(String(s), 'utf8').toString('base64url'); }
-function catUnb64Url(s) { try { return Buffer.from(String(s || ''), 'base64url').toString('utf8'); } catch { return ''; } }
-function catProxyUrlFor(recId, abs, token, serverUrl) {
-  return serverUrl + '/emby/Videos/' + recId + '/proxy?u=' + catB64Url(abs) + '&r=' + encodeURIComponent(recId) + (token ? '&api_key=' + encodeURIComponent(token) : '');
-}
-function rewriteM3u8(text, baseUrl, makeProxy) {
-  const resolve = u => { const s = String(u || '').trim(); if (!s || /^data:/i.test(s)) return s; try { return new URL(s, baseUrl).toString(); } catch { return s; } };
-  const prox = u => { const abs = resolve(u); return /^data:/i.test(abs) ? abs : makeProxy(abs); };
-  const out = [];
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) { out.push(''); continue; }
-    if (line.startsWith('#')) {
-      out.push(line.replace(/URI="([^"]+)"/g, (m, u) => 'URI="' + prox(u) + '"').replace(/URI=([^",\s]+)/g, (m, u) => 'URI="' + prox(u) + '"'));
-      continue;
-    }
-    out.push(prox(line));
-  }
-  return out.join('\n');
-}
-async function pipeCatBinary(req, res, upstream, upstreamUrl, firstChunk, reader) {
-  const out = {};
-  for (const k of ['content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) { const v = upstream.headers.get(k); if (v) out[k] = v; }
-  const ct = String(upstream.headers.get('content-type') || '');
-  const ext = (String(upstreamUrl).match(/\.(mp4|flv|webm|mkv|mov|ts|m4s|m4v|avi|m3u8)(?:[?#]|$)/i) || [])[1]?.toLowerCase() || '';
-  out['content-type'] = ct || CAT_VIDEO_MIME[ext] || 'application/octet-stream';
-  if (upstream.headers.get('content-encoding')) delete out['content-length'];
-  if (!out['accept-ranges']) out['accept-ranges'] = 'bytes';
-  res.writeHead(upstream.status, out);
-  if (req.method === 'HEAD') return res.end();
-  try {
-    if (firstChunk && firstChunk.length) { if (!res.write(firstChunk)) await new Promise(r => { res.once('drain', r); res.once('close', r); }); }
-    if (reader) {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (res.destroyed || res.writableEnded) break;
-        if (!res.write(Buffer.from(value))) await new Promise(r => { res.once('drain', r); res.once('close', r); });
-      }
-    }
-  } catch { /* client gone */ }
-  return res.end();
-}
-async function serveCatUpstream(req, res, recId, upstreamUrl, headers, token, serverUrl) {
-  const ac = new AbortController();
-  const onClose = () => { try { ac.abort(); } catch { /* ignore */ } };
-  req.on('close', onClose);
-  const t0 = Date.now();
-  let upstream;
-  try {
-    upstream = await withTimeout(safeFetch(upstreamUrl, {
-      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-      headers: { ...(headers || {}), ...(req.headers.range ? { range: req.headers.range } : {}) },
-      signal: ac.signal,
-    }), 15000, 'catpaw upstream');
-  } catch (e) {
-    console.error('[catpaw] upstream failed', recId, (Date.now() - t0) + 'ms', e.message);
-    if (!res.headersSent && !res.destroyed) return sendJson(res, 502, { error: 'upstream fetch failed: ' + e.message });
-    return res.end();
-  }
-  const ct = String(upstream.headers.get('content-type') || '').toLowerCase();
-  const byTypeOrUrl = /mpegurl/.test(ct) || /\.m3u8(?:$|[?#])/i.test(upstreamUrl);
-  const range = req.headers.range;
-  const rewriteAndSend = (text, tag) => {
-    const rewritten = rewriteM3u8(text, upstreamUrl, abs => catProxyUrlFor(recId, abs, token, serverUrl));
-    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(rewritten) });
-    console.log('[catpaw] playlist', tag, recId, text.length, '→', rewritten.length, (Date.now() - t0) + 'ms');
-    return res.end(rewritten);
-  };
-  if (upstream.ok && req.method !== 'HEAD' && !range && upstream.body && byTypeOrUrl) {
-    const text = await upstream.text().catch(() => '');
-    return rewriteAndSend(text, 'm3u8');
-  }
-  let firstChunk = null;
-  const reader = upstream.body ? upstream.body.getReader() : null;
-  if (reader && upstream.ok && req.method !== 'HEAD' && !range && !byTypeOrUrl) {
-    // 没扩展名也没 m3u8 content-type：看首个数据块是不是 #EXTM3U
-    try {
-      const r = await reader.read();
-      if (!r.done && r.value) firstChunk = Buffer.from(r.value);
-      const head = firstChunk ? firstChunk.subarray(0, 16).toString('utf8') : '';
-      if (/^\s*#EXTM3U/.test(head)) {
-        const chunks = [firstChunk]; let total = firstChunk.length;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) { total += value.length; if (total > 8 * 1024 * 1024) break; chunks.push(Buffer.from(value)); }
-        }
-        return rewriteAndSend(Buffer.concat(chunks).toString('utf8'), 'sniffed');
-      }
-    } catch { /* 读不出就按二进制透传 */ }
-  }
-  return pipeCatBinary(req, res, upstream, upstreamUrl, firstChunk, reader);
-}
-
 const startedAt = Date.now();
 const kvTokens = new Map(); // 一次性登录回调令牌 -> {moduleId, exp}
 const reqLog = []; const resolveLog = [];
@@ -1936,7 +1766,7 @@ const server = http.createServer(async (req, res) => {
     const qs = url.pathname === '/api/module-kv' ? '' : q.toString();
     const line = { at: Date.now(), method: req.method, path: url.pathname + (qs ? '?' + qs : ''), status: res.statusCode, ms: Date.now() - t0, ua: String(req.headers['user-agent'] || '').slice(0, 60) };
     reqLog.push(line); if (reqLog.length > 200) reqLog.shift();
-    console.log('[req]', line.method, line.path, line.status, line.ms + 'ms', line.ua);
+    console.log('[req]', line.method, line.path, line.status, line.ms + 'ms', line.ua, url.pathname.startsWith('/rest/') ? 'keys=' + [...url.searchParams.keys()].join(',') : '');
   });
   const pathname = url.pathname.replace(/^\/emby(?=\/)/, '');
   const serverUrl = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;
@@ -1965,7 +1795,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const user = config.users.find(u => u.name === body.Username && verifyPassword(body.Pw ?? body.Password ?? '', u.password));
       if (!user) { loginFailed(req); return sendJson(res, 401, { error: 'invalid username or password' }); }
-      loginSucceeded(req); captureUserPassword(user, body.Pw ?? body.Password ?? '');
+      loginSucceeded(req);
       return sendJson(res, 200, { User: publicUser(user), AccessToken: sign(user.id), ServerId: SERVER_ID, SessionInfo: { Id: 'sess-' + user.id, UserId: user.id, ServerId: SERVER_ID } });
     }
     if (pathname === '/Users/Public') return sendJson(res, 200, config.users.map(publicUser));
@@ -1974,11 +1804,9 @@ const server = http.createServer(async (req, res) => {
     if (!user && /^\/Items\/[^/]+\/Images\//.test(pathname)) {
       // 图片端点允许无 token（不少客户端加载封面不带鉴权头）
       const id = pathname.split('/')[2];
-      const catImg = catpaw.getItem(id);
-      if (catImg) return serveCover(req, res, id, catImg.pic || '', catImg.name);
       const rec = registry[id];
-      const libI = allLibraries().find(l => l.id === id);
-      const poster = libI ? moduleIcon(libI.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
+      const libI = [...allLibraries(), ...embyExtraLibraries()].find(l => l.id === id);
+      const poster = libI ? libIcon(libI) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
       return serveCover(req, res, id, poster, rec?.raw?.title || libI?.name);
     }
     if (!user) return sendJson(res, 401, { error: 'unauthorized' });
@@ -1988,38 +1816,81 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/System/Info') return sendJson(res, 200, { Id: SERVER_ID, ServerName: 'RexEmby', Version: APP_VERSION, ProductName: 'RexEmby', OperatingSystem: 'Linux', LocalAddress: serverUrl, HasPendingRestart: false });
     if ((m = pathname.match(/^\/Users\/([^/]+)$/))) return sendJson(res, 200, publicUser(user));
     if ((m = pathname.match(/^\/Users\/[^/]+\/Views$/)) || pathname === '/Library/MediaFolders' || pathname === '/Library/VirtualFolders') {
-      const items = await Promise.all(allLibraries().filter(l => userAllowsLibrary(user, l)).map(async lib => {
-        const icon = moduleIcon(lib.moduleIds[0]);
-        const childCount = lib.catpaw ? (await catHomeClasses(lib.catpawKey)).length : libraryRootItems(lib, user.id).length;
+      const items = [...allLibraries(), ...embyExtraLibraries()].map(lib => {
+        const icon = libIcon(lib);
         registry[lib.id] = { id: lib.id, libraryId: lib.id, raw: { title: lib.name, coverUrl: icon } };
         return {
           Name: lib.name, ServerId: SERVER_ID, Id: lib.id, Type: 'CollectionFolder',
           IsFolder: true, CollectionType: lib.collectionType,
-          ChildCount: childCount,
-          ImageTags: { Primary: sha(icon || lib.id).slice(0, 12) },
+          ChildCount: lib.id === 'lib-favorites' ? favoriteEntries().length : lib.id === 'lib-playlists' ? embyPlaylistListItems(user.id).length : libraryRootItems(lib, user.id).length,
+          ...libImageFields(lib),
           UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: false, Played: false },
         };
-      }));
+      });
       saveRegistry();
       return sendJson(res, 200, pathname === '/Library/VirtualFolders' ? items.map(i => ({ Name: i.Name, CollectionType: i.CollectionType, ItemId: i.Id })) : { Items: items, TotalRecordCount: items.length });
     }
 
     if (/^(?:\/Users\/[^/]+)?\/Items\/Resume$/.test(pathname)) {
-      const items = resumeItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '', user);
+      const items = resumeItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '');
       const limit = Number(url.searchParams.get('Limit') || 50);
       return sendJson(res, 200, { Items: items.slice(0, limit), TotalRecordCount: items.length });
     }
     if (/^(?:\/Users\/[^/]+)?\/Items\/Latest$/.test(pathname)) {
       const limit = Number(url.searchParams.get('Limit') || 20);
-      const items = latestItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '', limit, user);
+      const items = latestItems(user.id, serverUrl, token, url.searchParams.get('ParentId') || '', limit);
       return sendJson(res, 200, items);
     }
     if (pathname === '/Shows/NextUp' || /^\/Users\/[^/]+\/Items\/NextUp$/.test(pathname)) {
       return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
     }
+    if (pathname === '/Playlists' && req.method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
+      const name = String(url.searchParams.get('Name') || body.Name || '我的歌单');
+      const ids = String(url.searchParams.get('Ids') || (Array.isArray(body.Ids) ? body.Ids.join(',') : '')).split(',').filter(Boolean);
+      config.playlists ||= [];
+      let pl = (config.playlists || []).find(x => x.name === name && x.owner === user.name);
+      if (!pl) { pl = { id: 'rx-pl-' + sha(user.name + '|' + name + '|' + Date.now()), name, owner: user.name, public: true, songIds: [], snapshots: {}, created: Date.now(), changed: Date.now() }; config.playlists.push(pl); }
+      if (ids.length) addToPlaylist(user, pl, ids); else saveConfig();
+      console.log('[fav] emby createPlaylist', user.name, pl.id, name, 'ids=' + ids.length);
+      return sendJson(res, 200, { Id: pl.id });
+    }
+    if ((m = pathname.match(/^\/Playlists\/([^/]+)$/)) && req.method === 'DELETE') {
+      config.playlists = (config.playlists || []).filter(x => x.id !== m[1]);
+      saveConfig();
+      res.writeHead(204); return res.end();
+    }
     if ((m = pathname.match(/^\/Playlists\/([^/]+)\/Items$/))) {
-      const rec = registry[m[1]];
-      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
+      const plId = decodeURIComponent(m[1]);
+      if (req.method === 'POST' || req.method === 'DELETE') {
+        const body = await readBody(req).catch(() => ({}));
+        const ids = String(url.searchParams.get('Ids') || url.searchParams.get('EntryIds') || (Array.isArray(body.Ids) ? body.Ids.join(',') : '')).split(',').filter(Boolean);
+        if (plId === 'rx-favorites') {
+          for (const id of ids) setFavorite(user.id, id, req.method === 'POST');
+        } else {
+          const pl = (config.playlists || []).find(x => x.id === plId);
+          if (!pl) return sendJson(res, 404, { error: 'playlist not found' });
+          if (req.method === 'POST') addToPlaylist(user, pl, ids);
+          else {
+            pl.songIds = (pl.songIds || []).filter(id => !ids.includes(id));
+            pl.changed = Date.now(); saveConfig();
+            if (isLikedPlaylist(pl)) for (const id of ids) setFavorite(user.id, id, false);
+          }
+        }
+        console.log('[fav] emby playlistItems', req.method, user.name, plId, 'ids=' + ids.length);
+        res.writeHead(204); return res.end();
+      }
+      if (plId === 'rx-favorites') {
+        const items = embyFavoriteItems(user.id, serverUrl, token);
+        return sendJson(res, 200, { Items: items, TotalRecordCount: items.length });
+      }
+      const userPl = (config.playlists || []).find(pl => pl.id === plId);
+      if (userPl) {
+        const items = (userPl.songIds || []).map(id => ensureRec(id)).filter(Boolean).map(rec => toEmbyItem(rec, user.id, serverUrl, token));
+        return sendJson(res, 200, { Items: items, TotalRecordCount: items.length });
+      }
+      const rec = registry[plId];
+      if (!rec) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
       const items = rec.entryId ? await entryItems(rec, user.id, serverUrl, token) : await detailItems(rec, user.id, serverUrl, token);
       return sendJson(res, 200, { Items: items, TotalRecordCount: items.length });
     }
@@ -2031,40 +1902,33 @@ const server = http.createServer(async (req, res) => {
       const start = Number(url.searchParams.get('StartIndex') || 0);
       const limit = Number(url.searchParams.get('Limit') || 200);
       let items = [];
-      const libReq = allLibraries().find(l => l.id === parentId);
-      const lib = libReq && userAllowsLibrary(user, libReq) ? libReq : null;
-      if (libReq && !lib) return sendJson(res, 200, { Items: [], TotalRecordCount: 0, StartIndex: 0 });
+      const lib = allLibraries().find(l => l.id === parentId);
       const ids = (url.searchParams.get('Ids') || '').split(',').filter(Boolean);
       if (ids.length) {
-        for (const id of ids) {
-          const recI = registry[id] || catpaw.getItem(id);
-          if (!recI || !userAllowsRecord(user, recI)) continue;
-          items.push(registry[id] ? toEmbyItem(registry[id], user.id, serverUrl, token) : catItemToEmby(recI, user.id, serverUrl, token));
-        }
-        items = items.filter(Boolean);
+        items = ids.map(id => registry[id] ? toEmbyItem(registry[id], user.id, serverUrl, token) : null).filter(Boolean);
         return sendJson(res, 200, { Items: items, TotalRecordCount: items.length, StartIndex: 0 });
       }
-      if (parentId && ((registry[parentId] && !userAllowsRecord(user, registry[parentId])) ||
-          ((catpaw.getItem(parentId) || parentId.startsWith('lib-cat-') || parentId.startsWith('lib-catb-')) && !scopeAllows(user, 'video')))) {
-        return sendJson(res, 200, { Items: [], TotalRecordCount: 0, StartIndex: 0 });
+      if (url.searchParams.get('Filters')?.includes('IsFavorite')) {
+        // Rex 收藏行只查 Movie/Series，音频条目会被类型过滤掉：直接返回收藏本身
+        items = embyFavoriteItems(user.id, serverUrl, token);
+        return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
       }
-      let catPaged = false, catTotal = 0, catBranch = false;
-      if (searchTerm) {
-        const libs = lib ? [lib] : allLibraries().filter(l => userAllowsLibrary(user, l));
-        const catLibs = libs.filter(l => l.catpaw);
-        const otherLibs = libs.filter(l => !l.catpaw);
-        // 猫源 / 视频结果优先（整包可能带几十个站：限并发 6 同时跑，避免串行卡几分钟）；
-        // 再搜音频模块：避免音频模糊匹配结果太多把视频结果挤出分页（先拍 200 条）。
-        if (catLibs.length) {
-          const found = await mapLimit(catLibs, 6, l => catSearchItems(l.catpawKey, searchTerm, user.id, serverUrl, token));
-          for (const r of found) items.push(...r);
+      if (parentId === 'lib-favorites') {
+        items = embyFavoriteItems(user.id, serverUrl, token);
+        return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
+      }
+      if (parentId === 'lib-playlists') {
+        items = embyPlaylistListItems(user.id);
+        return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
+      }
+      const albumIds = (url.searchParams.get('AlbumIds') || '').split(',').filter(Boolean);
+      if (albumIds.length) {
+        for (const aid of albumIds) {
+          if (registry[aid]) { try { items.push(...await detailItems(registry[aid], user.id, serverUrl, token)); } catch { /* ignore */ } }
         }
-        for (const l of otherLibs) {
-          items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
-        }
-      } else if (lib && lib.catpaw) {
-        catBranch = true;
-        items = (await catHomeClasses(lib.catpawKey)).map(r => catItemToEmby(r, user.id, serverUrl, token)).filter(Boolean);
+      } else if (searchTerm) {
+        const libs = lib ? [lib] : allLibraries();
+        for (const l of libs) items.push(...await searchItems(l, searchTerm, user.id, serverUrl, token));
       } else if (lib && url.searchParams.get('Recursive') === 'true' && includeTypes.some(t => ['Audio', 'MusicAlbum', 'AudioBook'].includes(t))) {
         // 递归查询：取前几个入口的内容（避免全库拉取过慢）
         for (const entry of libraryRootItems(lib, user.id).slice(0, 3)) {
@@ -2076,65 +1940,30 @@ const server = http.createServer(async (req, res) => {
         items = await entryItems(registry[parentId], user.id, serverUrl, token, Math.floor(start / Math.max(limit, 1)) + 1);
       } else if (registry[parentId]) {
         items = await detailItems(registry[parentId], user.id, serverUrl, token);
-      } else if (catpaw.getItem(parentId)) {
-        catBranch = true;
-        const catRec = catpaw.getItem(parentId);
-        if (catRec.kind === 'class') {
-          try {
-            const page = await catCategoryItems(catRec, { start, limit, userId: user.id, serverUrl, token });
-            items = page.items; catPaged = true; catTotal = page.total;
-          } catch (e) { console.error('[catpaw] category failed', catRec.key, e.message); }
-        } else {
-          try { items = await catChildrenItems(catRec, { userId: user.id, serverUrl, token }); }
-          catch (e) { console.error('[catpaw] children failed', catRec.id, e.message); }
-        }
-      } else if (parentId.startsWith('lib-cat-') || parentId.startsWith('lib-catb-')) {
-        catBranch = true; // 猫源已停用/删除，旧库 id 返回空
       } else if (!parentId) {
-        items = allLibraries().filter(l => userAllowsLibrary(user, l)).map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ImageTags: {}, UserData: {} }));
+        items = allLibraries().map(l => ({ Name: l.name, Id: l.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: l.collectionType, ServerId: SERVER_ID, ...libImageFields(l), UserData: {} }));
       }
-      if (includeTypes.length && !searchTerm && !catBranch) items = items.filter(i => includeTypes.includes(i.Type) || i.Type === 'CollectionFolder');
-      if (url.searchParams.get('Filters')?.includes('IsFavorite')) items = items.filter(i => i.UserData?.IsFavorite);
-      if (catPaged) return sendJson(res, 200, { Items: items, TotalRecordCount: catTotal, StartIndex: start });
+      if (includeTypes.length && !searchTerm) items = items.filter(i => includeTypes.includes(i.Type) || i.Type === 'CollectionFolder');
       return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
     }
 
     if ((m = pathname.match(/^(?:\/Users\/[^/]+)?\/Items\/([^/]+)$/)) && req.method === 'GET') {
-      const lib2 = allLibraries().find(l => l.id === m[1]);
+      const lib2 = [...allLibraries(), ...embyExtraLibraries()].find(l => l.id === m[1]);
       if (lib2) {
-        if (!userAllowsLibrary(user, lib2)) return sendJson(res, 404, { error: 'item not found' });
-        const icon = moduleIcon(lib2.moduleIds[0]);
-        const childCount = lib2.catpaw ? (await catHomeClasses(lib2.catpawKey)).length : libraryRootItems(lib2, user.id).length;
-        return sendJson(res, 200, { Name: lib2.name, ServerId: SERVER_ID, Id: lib2.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: lib2.collectionType, ChildCount: childCount, ImageTags: { Primary: sha(icon || lib2.id).slice(0, 12) }, UserData: {} });
+        const childCount = lib2.id === 'lib-favorites' ? favoriteEntries().length : lib2.id === 'lib-playlists' ? embyPlaylistListItems(user.id).length : libraryRootItems(lib2, user.id).length;
+        return sendJson(res, 200, { Name: lib2.name, ServerId: SERVER_ID, Id: lib2.id, Type: 'CollectionFolder', IsFolder: true, CollectionType: lib2.collectionType, ChildCount: childCount, ...libImageFields(lib2), UserData: {} });
       }
-      const catRec = catpaw.getItem(m[1]);
-      if (catRec) return scopeAllows(user, 'video') ? sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token)) : sendJson(res, 404, { error: 'item not found' });
+      if (m[1] === 'rx-favorites') return sendJson(res, 200, embyPlaylistItem({ id: 'rx-favorites', name: '我的收藏' }, user.id));
+      const plDetail = (config.playlists || []).find(pl => pl.id === m[1]);
+      if (plDetail) return sendJson(res, 200, embyPlaylistItem(plDetail, user.id));
       const rec = registry[m[1]];
-      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec) return sendJson(res, 404, { error: 'item not found' });
       return sendJson(res, 200, toEmbyItem(rec, user.id, serverUrl, token));
     }
 
     if ((m = pathname.match(/^\/Items\/([^/]+)\/PlaybackInfo$/))) {
-      const catRec = catpaw.getItem(m[1]);
-      if (catRec) {
-        if (!scopeAllows(user, 'video')) return sendJson(res, 404, { error: 'item not found' });
-        let cur = catRec;
-        if (cur.kind === 'vod') {
-          if (!cur.detailAt || Date.now() - cur.detailAt > 10 * 60 * 1000) {
-            try { cur = await catpaw.ensureDetail(cur.key, cur.vodId); }
-            catch (e) { console.error('[catpaw] detail failed', cur.key, cur.vodId, e.message); return sendJson(res, 502, { error: '猫源详情失败：' + e.message }); }
-          }
-          if (cur.isSeries) return sendJson(res, 400, { error: '剧集请选择具体集数播放' });
-          if (!cur.playId) return sendJson(res, 404, { error: '这部影片没有可播放的集' });
-        } else if (cur.kind !== 'ep') {
-          return sendJson(res, 400, { error: '该条目不能播放' });
-        }
-        let resolved = null;
-        try { resolved = await catpaw.resolvePlay(cur); } catch (e) { console.error('[catpaw] play failed', cur.id, e.message); }
-        return sendJson(res, 200, { MediaSources: [catVideoSource(cur, serverUrl, token, resolved)], PlaySessionId: crypto.randomUUID() });
-      }
       const rec = registry[m[1]];
-      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec) return sendJson(res, 404, { error: 'item not found' });
       let resolved = null;
       try { resolved = await resolveResource(rec); } catch (e) { console.error('[playbackinfo]', e.message); }
       return sendJson(res, 200, { MediaSources: [mediaSource(rec, serverUrl, token, resolved)], PlaySessionId: crypto.randomUUID() });
@@ -2142,72 +1971,14 @@ const server = http.createServer(async (req, res) => {
 
     if ((m = pathname.match(/^\/Audio\/([^/]+)\/stream(?:\.[a-z0-9]+)?$/i))) {
       const rec = registry[m[1]];
-      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec) return sendJson(res, 404, { error: 'item not found' });
       return streamResource(req, res, rec);
-    }
-
-    // ---------- 猫源视频：直链 / m3u8 播放与分片代理、剧集季与集 ----------
-    if ((m = pathname.match(/^\/Videos\/([^/]+)\/(?:[^/]+\/)?stream(?:\.[a-z0-9]+)?$/i))) {
-      const catRec = catpaw.getItem(m[1]);
-      if (!catRec || !scopeAllows(user, 'video')) return sendJson(res, 404, { error: 'item not found' });
-      let resolved;
-      try { resolved = await catpaw.resolvePlay(catRec); }
-      catch (e) { return sendJson(res, 502, { error: '猫源取址失败：' + e.message }); }
-      return serveCatUpstream(req, res, catRec.id, resolved.url, resolved.headers, token, serverUrl);
-    }
-    if ((m = pathname.match(/^\/Videos\/([^/]+)\/proxy$/))) {
-      const recId = m[1];
-      if (!scopeAllows(user, 'video')) return sendJson(res, 404, { error: 'item not found' });
-      const upstreamUrl = catUnb64Url(url.searchParams.get('u') || '');
-      if (!/^https?:\/\//i.test(upstreamUrl)) return sendJson(res, 400, { error: 'bad proxy url' });
-      let headers = catpaw.playHeaders(recId);
-      if (!headers) {
-        const catRec = catpaw.getItem(recId);
-        if (catRec) { try { headers = (await catpaw.resolvePlay(catRec)).headers; } catch { headers = {}; } }
-      }
-      return serveCatUpstream(req, res, recId, upstreamUrl, headers || {}, token, serverUrl);
-    }
-    if ((m = pathname.match(/^\/(?:Users\/[^/]+\/)?Shows\/([^/]+)$/)) && req.method === 'GET') {
-      const catRec = catpaw.getItem(m[1]);
-      if (catRec) return scopeAllows(user, 'video') ? sendJson(res, 200, await catDetailItem(catRec, user.id, serverUrl, token)) : sendJson(res, 404, { error: 'item not found' });
-    }
-    if ((m = pathname.match(/^\/(?:Users\/[^/]+\/)?Shows\/([^/]+)\/(Seasons|Episodes)$/))) {
-      let catRec = catpaw.getItem(m[1]);
-      if (catRec) {
-        if (!scopeAllows(user, 'video')) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
-        if (catRec.kind === 'vod') {
-          try { await catpaw.ensureDetail(catRec.key, catRec.vodId); } catch (e) { console.error('[catpaw] detail failed', e.message); }
-          catRec = catpaw.getItem(catRec.id) || catRec;
-        }
-        let list = [];
-        if (m[2] === 'Seasons') list = catpaw.seasonsOf(catRec).map(r => catItemToEmby(r, user.id, serverUrl, token)).filter(Boolean);
-        else {
-          const seasonId = url.searchParams.get('seasonId') || '';
-          let eps = catpaw.episodesOf(catRec);
-          if (seasonId) eps = eps.filter(r => r.seasonId === seasonId);
-          list = eps.map(r => catItemToEmby(r, user.id, serverUrl, token)).filter(Boolean);
-        }
-        return sendJson(res, 200, { Items: list, TotalRecordCount: list.length });
-      }
     }
 
     if (pathname === '/Search/Hints') {
       const term = url.searchParams.get('SearchTerm') || '';
       const hints = [];
-      const catLibs = [];
-      const otherLibs = [];
       for (const lib of allLibraries()) {
-        if (!userAllowsLibrary(user, lib)) continue;
-        if (lib.catpaw) catLibs.push(lib); else otherLibs.push(lib);
-      }
-      // 视频 / 猫源结果优先，避免大量音频结果填满 50 条上限把视频挤掉
-      if (catLibs.length) {
-        const found = await mapLimit(catLibs, 6, l => catSearchItems(l.catpawKey, term, user.id, serverUrl, token));
-        for (const item of found.flat()) {
-          hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Video', ProductionYear: item.ProductionYear });
-        }
-      }
-      for (const lib of otherLibs) {
         for (const item of await searchItems(lib, term, user.id, serverUrl, token)) {
           hints.push({ ItemId: item.Id, Id: item.Id, Name: item.Name, Type: item.Type, MediaType: 'Audio', ProductionYear: item.ProductionYear });
         }
@@ -2216,14 +1987,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if ((m = pathname.match(/^\/Users\/[^/]+\/FavoriteItems\/([^/]+)$/))) {
-      const rec = registry[m[1]];
-      if (rec && !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
       setFavorite(user.id, m[1], req.method === 'POST');
+      const rec = registry[m[1]];
       return sendJson(res, 200, rec ? toEmbyItem(rec, user.id, serverUrl, token).UserData : {});
     }
     if ((m = pathname.match(/^\/Users\/[^/]+\/PlayedItems\/([^/]+)$/))) {
-      const recP = registry[m[1]];
-      if (recP && !userAllowsRecord(user, recP)) return sendJson(res, 404, { error: 'item not found' });
       const d = ud(user.id, m[1]);
       d.played = req.method === 'POST';
       if (d.played) { saveResume(user.id, m[1], 0, parseDurationSec(registry[m[1]]?.raw || {}), { finished: true, source: 'emby' }); recordPlay(user.id, m[1], 0, true); }
@@ -2249,7 +2017,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/Sessions/Capabilities' || pathname === '/Sessions/Capabilities/Full') { res.writeHead(204); return res.end(); }
     if ((m = pathname.match(/^\/(?:Audio|Items)\/([^/]+)\/Lyrics$/))) {
       const rec = registry[m[1]];
-      if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, { error: 'item not found' });
+      if (!rec) return sendJson(res, 404, { error: 'item not found' });
       const ly = await fetchLyrics(rec);
       if (!ly.lines.length) return sendJson(res, 404, { error: 'no lyrics' });
       return sendJson(res, 200, {
@@ -2260,7 +2028,6 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/Artists' || pathname === '/Artists/AlbumArtists') {
       const map = new Map();
       for (const rec of Object.values(registry)) {
-        if (!userAllowsRecord(user, rec)) continue;
         for (const pp of rec.raw?.peoples || []) {
           const name = clean(pp.title || pp.name); if (!name || map.has(name)) continue;
           map.set(name, { Name: name, ServerId: SERVER_ID, Id: artistIdOf(name), Type: 'MusicArtist', IsFolder: true,
@@ -2272,7 +2039,6 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start });
     }
     if (pathname === '/MusicGenres' || pathname === '/Genres') {
-      if (!scopeAllows(user, 'music')) return sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
       const lib = baseLibraries()[0];
       const items = libraryRootItems(lib, user.id)
         .filter(e => classifyEntry(registry[e.Id]?.entryId || '') === 'genre')
@@ -2281,11 +2047,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { Items: items, TotalRecordCount: items.length });
     }
     if ((m = pathname.match(/^\/Items\/([^/]+)\/Images\//))) {
-      const catImg = catpaw.getItem(m[1]);
-      if (catImg) return serveCover(req, res, m[1], catImg.pic || '', catImg.name);
       const rec = registry[m[1]];
-      const lib3 = allLibraries().find(l => l.id === m[1]);
-      const poster = lib3 ? moduleIcon(lib3.moduleIds[0]) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
+      const lib3 = [...allLibraries(), ...embyExtraLibraries()].find(l => l.id === m[1]);
+      const poster = lib3 ? libIcon(lib3) : (rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '');
       return serveCover(req, res, m[1], poster, rec?.raw?.title || lib3?.name);
     }
     if (/^\/Items\/[^/]+\/(Similar|ThemeMedia|Ancestors|SpecialFeatures)$/.test(pathname)) {
@@ -2370,13 +2134,11 @@ function subAuth(url) {
     const plain = p.startsWith('enc:') ? Buffer.from(p.slice(4), 'hex').toString('utf8') : p;
     return verifyPassword(plain, user.password) ? user : null;
   }
-  // Subsonic t+s token 鉴权（Rex 音乐实际使用 t+s）：使用 AES-256-GCM 加密存盘的 subSecret 内存解密校验
-  const t = url.searchParams.get('t') || '';
-  const salt = url.searchParams.get('s') || '';
-  if (t && salt) {
-    const plain = decryptSecret(user.subSecret, TOKEN_SECRET);
-    if (plain != null) return verifySubsonicToken(t, salt, plain) ? user : null;
-    console.log('[subsonic] t+s auth but no subSecret for user', user.name, '- re-save password in panel or login via Emby once');
+  // t+s token 鉴权（Rex Navidrome 用此方式）：md5(明文密码+salt)，明文存 user.subsonicPassword（config 0600）
+  const t = url.searchParams.get('t') || '', salt = url.searchParams.get('s') || '';
+  if (t && salt && user.subsonicPassword) {
+    const expect = crypto.createHash('md5').update(String(user.subsonicPassword) + salt).digest('hex');
+    return safeEqual(t.toLowerCase(), expect) ? user : null;
   }
   return null;
 }
@@ -2667,30 +2429,6 @@ async function subsonicApi(req, res, url, pathname) {
     }
   }
   try {
-    // 内容分类权限：没有 music 权限的账号（如只看影视）Subsonic 一律给空结果，不让客户端报错
-    if (!scopeAllows(user, 'music')) {
-      const emptyMap = {
-        getMusicFolders: { musicFolders: { musicFolder: [] } },
-        getGenres: { genres: { genre: [] } },
-        getAlbumList2: { albumList2: { album: [] } },
-        getAlbumList: { albumList2: { album: [] } },
-        getRandomSongs: { randomSongs: { song: [] } },
-        getSongsByGenre: { songsByGenre: { song: [] } },
-        getArtists: { artists: { ignoredArticles: '', index: [] } },
-        getIndexes: { indexes: { ignoredArticles: '', index: [] } },
-        search3: { searchResult3: { artist: [], album: [], song: [] } },
-        search2: { searchResult2: { artist: [], album: [], song: [] } },
-        getStarred2: { starred2: { artist: [], album: [], song: [] } },
-        getStarred: { starred: { artist: [], album: [], song: [] } },
-        getPlaylists: { playlists: { playlist: [] } },
-        getTopSongs: { topSongs: { song: [] } },
-        getSimilarSongs2: { similarSongs2: { song: [] } },
-        getSimilarSongs: { similarSongs2: { song: [] } },
-        getPlayQueue: { playQueue: { entry: [], current: null, position: 0 } },
-      };
-      if (Object.prototype.hasOwnProperty.call(emptyMap, method)) return subJson(res, emptyMap[method]);
-      if (['getAlbum', 'getSong', 'getArtist', 'getPlaylist', 'getArtistInfo2', 'getArtistInfo', 'getAlbumInfo2', 'stream', 'download', 'getLyricsBySongId', 'getLyrics'].includes(method)) return subErr(res, 70, 'Not found');
-    }
     switch (method) {
       case 'ping': return subJson(res, {});
       case 'getLicense': return subJson(res, { license: { valid: true, email: '', licenseExpires: '2099-01-01T00:00:00.000Z' } });
@@ -3142,13 +2880,6 @@ function absLibs() {
   }
   return [ABS_LIBS[0], ...perModule, ABS_LIBS[1], ...extra];
 }
-function allowedAbsLibs(user) {
-  if (!user || !user.scopes) return absLibs();
-  return absLibs().filter(l => {
-    const base = allLibraries().find(x => x.id === l.libId);
-    return base ? userAllowsLibrary(user, base) : scopeAllows(user, 'audiobook');
-  });
-}
 function absCanonicalLib(rec, fallback) {
   // 一本书只能属于一个库：列表在平台库里 libraryId=abs-mod-*，详情却回总库
   // abs-audiobook 时，Rex 详情页按库校验/缓存对不上，点开显示空。
@@ -3204,17 +2935,15 @@ function absProgressObj(userId, itemId, prog, mediaType) {
 }
 function absUser(user) {
   const mediaProgress = [];
-  const libs = allowedAbsLibs(user);
   for (const [itemId, { prog }] of absProgressEntries()) {
-    if (registry[itemId] && !userAllowsRecord(user, registry[itemId])) continue;
     mediaProgress.push(absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book'));
   }
   return {
     id: user.id, username: user.name, email: null, type: user.name === 'admin' ? 'root' : 'user',
     token: sign(user.id), isActive: true, isLocked: false, lastSeen: Date.now(), createdAt: Date.now(),
-    permissions: { download: true, update: true, delete: false, upload: false, accessAllLibraries: libs.length === absLibs().length, accessAllTags: true, accessExplicitContent: true },
-    librariesAccessible: libs.map(l => l.id), itemTagsAccessible: [], mediaProgress,
-    seriesHideFromContinueListening: [], bookmarks: [], hasOpenIDLink: false,
+    permissions: { download: true, update: true, delete: false, upload: false, accessAllLibraries: true, accessAllTags: true, accessExplicitContent: true },
+    librariesAccessible: absLibs().map(l => l.id), itemTagsAccessible: [], mediaProgress,
+    seriesHideFromContinueListening: [], bookmarks: Object.entries(userData[user.id] || {}).flatMap(([itemId, d]) => (d.bookmarks || []).map(b => ({ libraryItemId: itemId, time: b.time, title: b.title || "", createdAt: b.createdAt || 0 }))), hasOpenIDLink: false,
   };
 }
 const absServerSettings = { id: SERVER_ID, scannerFindCovers: false, scannerCoverProvider: 'google', scannerParseSubtitle: false, scannerPreferMatchedMetadata: false, scannerDisableWatcher: false, storeCoverWithItem: false, storeMetadataWithItem: false, metadataFileFormat: 'json', rateLimitLoginRequests: 10, rateLimitLoginWindow: 600000, backupSchedule: false, backupsToKeep: 2, maxBackupSize: 1, loggerDailyLogsToKeep: 7, loggerScannerLogsToKeep: 7, homeBookshelfView: 0, bookshelfView: 0, sortingIgnorePrefix: false, sortingPrefixes: ['the', 'a'], chromecastEnabled: false, dateFormat: 'MM/dd/yyyy', timeFormat: 'HH:mm', language: 'zh-cn', logLevel: 2, version: '2.19.5', buildNumber: 1 };
@@ -3483,7 +3212,7 @@ async function absApi(req, res, url, pathname) {
     const body = await readBody(req);
     const user = config.users.find(u => u.name === body.username && verifyPassword(body.password ?? '', u.password));
     if (!user) return sendJson(res, 401, 'Invalid username or password');
-    return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: (allowedAbsLibs(user)[0] || {}).id || '', serverSettings: absServerSettings, ereaderDevices: [], Source: 'local' });
+    return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: ABS_LIBS[0].id, serverSettings: absServerSettings, ereaderDevices: [], Source: 'local' });
   }
   if (pathname === '/logout') return sendJson(res, 200, { ok: true });
   // 封面/文件允许 ?token=（absAuth 已支持）
@@ -3492,7 +3221,7 @@ async function absApi(req, res, url, pathname) {
   const token = sign(user.id);
   const q = url.searchParams;
 
-  if (pathname === '/api/authorize' && req.method === 'POST') return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: (allowedAbsLibs(user)[0] || {}).id || '', serverSettings: absServerSettings, ereaderDevices: [] });
+  if (pathname === '/api/authorize' && req.method === 'POST') return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: ABS_LIBS[0].id, serverSettings: absServerSettings, ereaderDevices: [] });
   if (pathname === '/api/me') return sendJson(res, 200, absUser(user));
   if (pathname === '/api/me/listening-stats') {
     const info = playStatsInfo();
@@ -3501,7 +3230,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { totalTime: info.totalSeconds, items, days, dayOfWeek: {}, today: Math.round(info.today.seconds || 0) });
   }
   if (pathname === '/api/me/listening-sessions') return sendJson(res, 200, { total: 0, numPages: 0, page: 0, itemsPerPage: 10, sessions: [] });
-  if (pathname === '/api/libraries') return sendJson(res, 200, { libraries: allowedAbsLibs(user).map(absLibrary) });
+  if (pathname === '/api/libraries') return sendJson(res, 200, { libraries: absLibs().map(absLibrary) });
   if (pathname === '/api/collections') return sendJson(res, 200, { collections: [] });
   if (pathname === '/api/playlists') return sendJson(res, 200, { playlists: [] });
   if (pathname === '/api/authors') return sendJson(res, 200, { authors: [] });
@@ -3509,19 +3238,19 @@ async function absApi(req, res, url, pathname) {
   if (pathname === '/api/users') return sendJson(res, 200, { users: [absUser(user)] });
 
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)$/))) {
-    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const lib = absLibrary(absLib);
     if (/filterdata/i.test(q.get('include') || '')) { lib.filterData = absFilterData(absLib); lib.filterdata = lib.filterData; }
     return sendJson(res, 200, { library: lib });
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/filterdata$/))) {
-    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     return sendJson(res, 200, absFilterData(absLib));
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/items$/))) {
-    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const filter = q.get('filter') || '';
     let recs = null;
@@ -3571,7 +3300,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { results, total, limit: limit || total, page, sortBy: q.get('sort') || 'addedAt', sortDesc: q.get('desc') === '1', filterBy: q.get('filter') || null, mediaType: absLib.mediaType, minified: q.get('minified') === '1', collapseseries: q.get('collapseseries') === '1', include: q.get('include') || null, offset: page * (limit || total) });
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/personalized$/))) {
-    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const shelfType = absLib.mediaType;
     const shelfLimit = Math.min(30, Math.max(1, Number(q.get('limit') || 10) || 10));
@@ -3624,7 +3353,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, shelves);
   }
   if ((m = pathname.match(/^\/api\/libraries\/([^/]+)\/search$/))) {
-    const absLib = allowedAbsLibs(user).find(l => l.id === m[1]);
+    const absLib = absLibs().find(l => l.id === m[1]);
     if (!absLib) return sendJson(res, 404, 'Library not found');
     const term = q.get('q') || '';
     const lib = allLibraries().find(l => l.id === absLib.libId);
@@ -3639,18 +3368,17 @@ async function absApi(req, res, url, pathname) {
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/cover$/))) {
     const rec = registry[m[1]];
-    if (rec && !userAllowsRecord(user, rec)) return sendJson(res, 404, 'Item not found');
     const poster = rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '';
     return serveCover(req, res, m[1], poster, rec?.raw?.title);
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/file\/([^/]+)$/))) {
     const ch = absRecByIno(m[2]);
-    if (!ch || !userAllowsRecord(user, ch)) return sendJson(res, 404, 'File not found');
+    if (!ch) return sendJson(res, 404, 'File not found');
     return proxyStream(req, res, ch);
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)\/play(?:\/([^/]+))?$/)) && req.method === 'POST') {
     const rec = registry[m[1]];
-    if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, 'Item not found');
+    if (!rec) return sendJson(res, 404, 'Item not found');
     const absLib = absCanonicalLib(rec);
     const body = await readBody(req).catch(() => ({}));
     const chapters = await absChaptersFast(rec);
@@ -3685,7 +3413,7 @@ async function absApi(req, res, url, pathname) {
   }
   if ((m = pathname.match(/^\/api\/items\/([^/]+)$/)) && req.method === 'GET') {
     const rec = registry[m[1]];
-    if (!rec || !userAllowsRecord(user, rec)) return sendJson(res, 404, 'Item not found');
+    if (!rec) return sendJson(res, 404, 'Item not found');
     const absLib = absCanonicalLib(rec);
     const t0 = Date.now();
     const chapters = await absChaptersFast(rec);
@@ -3725,7 +3453,7 @@ async function absApi(req, res, url, pathname) {
       .filter(([id, { prog, snapshot }]) => {
         if (prog.isFinished || !(prog.currentTime > 0)) return false;
         if (!registry[id] && snapshot) { registry[id] = { id, ...snapshot }; saveRegistry(); }
-        return !!registry[id] && userAllowsRecord(user, registry[id]);
+        return !!registry[id];
       })
       .sort((a, b) => (b[1].prog.lastUpdate || 0) - (a[1].prog.lastUpdate || 0))
       .slice(0, limit)
@@ -3737,7 +3465,7 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { libraryItems });
   }
   if (pathname === '/api/me/progress' && req.method === 'GET') {
-    return sendJson(res, 200, absProgressEntries().filter(([itemId]) => !registry[itemId] || userAllowsRecord(user, registry[itemId])).map(([itemId, { prog }]) => absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book')));
+    return sendJson(res, 200, absProgressEntries().map(([itemId, { prog }]) => absProgressObj(user.id, itemId, prog, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book')));
   }
   if ((m = pathname.match(/^\/api\/me\/progress\/([^/]+)(?:\/([^/]+))?$/))) {
     const itemId = m[1], episodeId = m[2] || null;
@@ -3751,6 +3479,30 @@ async function absApi(req, res, url, pathname) {
     const p = absSaveProgress(user.id, itemId, episodeId, body);
     return sendJson(res, 200, absProgressObj(user.id, itemId, p, registry[itemId]?.libraryId === 'lib-podcast' ? 'podcast' : 'book'));
   }
+  if ((m = pathname.match(/^\/api\/me\/item\/([^/]+)\/bookmark(?:\/([^/]+))?$/))) {
+    // ABS 书签即收藏：点书签收藏该书（同步 Emby 我的收藏/Navidrome starred），删光书签取消收藏
+    const itemId = decodeURIComponent(m[1]).split('~')[0];
+    const d = ud(user.id, itemId);
+    d.bookmarks ||= [];
+    if (req.method === 'POST' || req.method === 'PATCH') {
+      const body = await readBody(req).catch(() => ({}));
+      const time = Math.round(Number(body.time ?? m[2] ?? 0)) || 0;
+      const title = String(body.title || '');
+      const exist = d.bookmarks.find(b => b.time === time);
+      if (exist) exist.title = title; else d.bookmarks.push({ time, title, createdAt: Date.now() });
+      saveUserData();
+      setFavorite(user.id, itemId, true);
+      console.log('[fav] abs bookmark', user.name, itemId, time);
+      return sendJson(res, 200, { libraryItemId: itemId, time, title, createdAt: exist?.createdAt || Date.now() });
+    }
+    if (req.method === 'DELETE') {
+      const time = Math.round(Number(m[2] || 0)) || 0;
+      d.bookmarks = d.bookmarks.filter(b => b.time !== time);
+      saveUserData();
+      if (!d.bookmarks.length) setFavorite(user.id, itemId, false);
+      return sendJson(res, 200, { ok: true });
+    }
+  }
   console.log('[abs-unknown]', req.method, pathname);
   return sendJson(res, 200, {});
 }
@@ -3760,23 +3512,16 @@ async function absApi(req, res, url, pathname) {
 // ---------- 在线更新（实现见 src/updater.js + src/supervisor.js）----------
 // 更新检查缓存：启动后与每小时后台查一次，面板 state 带上结果，
 // 有新版本时前端在「更多」/「在线更新」上显示小红点，不用手动点检查才知道。
-let updateCheckCache = { hasUpdate: false, latestVersion: null, notes: '', url: '', sha256: '', checkedAt: null, channel: 'stable' };
-let updateChecking = null;
-// 更新通道：stable=正式版（默认，读 update.json），beta=测试版（读 update-beta.json，先行测试）
-function updateChannel() { return config.updateChannel === 'beta' ? 'beta' : 'stable'; }
-function updateManifestUrl() { return updateChannel() === 'beta' ? BETA_UPDATE_MANIFEST_URL : (config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL); }
+let updateCheckCache = { hasUpdate: false, latestVersion: null, notes: '', url: '', sha256: '', checkedAt: null };
+let updateChecking = false;
 async function refreshUpdateCheck() {
-  // 已有检查在跑就等它；若期间切了通道，等完再按新通道查一次，不拿旧通道结果充数
-  if (updateChecking) { try { await updateChecking; } catch { /* 下面按当前通道重试 */ } if (updateCheckCache.channel === updateChannel() && updateCheckCache.checkedAt) return updateCheckCache; }
-  const channel = updateChannel();
-  const run = (async () => {
-    const r = await updater.checkForUpdate(updateManifestUrl(), APP_VERSION);
-    // 检查期间切了通道：结果只进缓存并标明通道，面板按通道过滤，不会误报
-    updateCheckCache = { hasUpdate: !!r.hasUpdate, latestVersion: r.latestVersion, notes: r.notes || '', url: r.url, sha256: r.sha256 || '', checkedAt: Date.now(), channel };
-    return { ...r, channel, checkedAt: updateCheckCache.checkedAt };
-  })();
-  updateChecking = run;
-  try { return await run; } finally { if (updateChecking === run) updateChecking = null; }
+  if (updateChecking) return updateCheckCache;
+  updateChecking = true;
+  try {
+    const r = await updater.checkForUpdate(DEFAULT_UPDATE_MANIFEST_URL, APP_VERSION);
+    updateCheckCache = { hasUpdate: !!r.hasUpdate, latestVersion: r.latestVersion, notes: r.notes || '', url: r.url, sha256: r.sha256 || '', checkedAt: Date.now() };
+    return { ...r, checkedAt: updateCheckCache.checkedAt };
+  } finally { updateChecking = false; }
 }
 // ---------- CK 登录服务扫码登录（面板内） ----------
 // 网易云/QQ/酷狗/咪咕/哔哩哔哩扫码统一走夏恩本地 CK 登录服务（与 RexEmby 同机，
@@ -4183,27 +3928,7 @@ async function panelApi(req, res, url, pathname) {
     res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': `panel=${v}; Path=/; HttpOnly; SameSite=Lax` });
     return res.end(JSON.stringify({ ok: true, token: v }));
   }
-  // 手机浏览器新开标签页打开配置中心时可能只带了 localStorage token 而没带 Cookie：
-  // 允许用 ?t=<panelToken> 换取 HttpOnly Cookie 并 302 去掉地址栏里的令牌。
-  if (req.method === 'GET' && (pathname === '/api/panel/catpaw-bundle/ui' || pathname === '/api/panel/catpaw-bundle/ui/')) {
-    const qt = url.searchParams.get('t') || '';
-    const expected = crypto.createHmac('sha256', TOKEN_SECRET).update('panel').digest('hex').slice(0, 32);
-    if (qt && safeEqual(qt, expected)) {
-      res.writeHead(302, {
-        location: '/api/panel/catpaw-bundle/ui/',
-        'set-cookie': `panel=${expected}; Path=/; HttpOnly; SameSite=Lax`,
-        'cache-control': 'no-store',
-      });
-      return res.end();
-    }
-  }
   if (!panelAuthed(req)) return sendJson(res, 401, { error: 'unauthorized' });
-  // 猫源整包配置中心反向代理（/api/panel/catpaw-bundle/ui/... 与 /api/panel/catpaw-bundle/full-config）：
-  // 上面这一行已经对每个请求（GET/POST/PUT/DELETE…）校验过面板登录 Cookie / X-Panel-Token，未登录一律 401。
-  if (catpawBundleUi.isCatpawUiProxyPath(pathname)) {
-    catpawBundleUi.proxyCatpawBundleUi(req, res, url, pathname, { bundleState: catpawBundle.panelState() });
-    return;
-  }
   if (pathname === '/api/panel/state') {
     if (!updateCheckCache.checkedAt || Date.now() - updateCheckCache.checkedAt > 3600 * 1000) refreshUpdateCheck().catch(() => {});
     const base = (req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host;
@@ -4214,8 +3939,7 @@ async function panelApi(req, res, url, pathname) {
         enabledModules: Object.keys(modules).filter(id => config.modules[id]?.enabled !== false).length,
         libraryCount: allLibraries().length, itemCount: Object.keys(registry).length,
         cacheCount: cache.size, userCount: config.users.length,
-        updateManifestUrl: updateManifestUrl(),
-        updateChannel: updateChannel(),
+        updateManifestUrl: config.updateManifestUrl || DEFAULT_UPDATE_MANIFEST_URL,
         update: updateCheckCache,
         security: { defaultAdmin: hasDefaultAdmin() },
         pySourcesEnabled: config.pySourcesEnabled !== false,
@@ -4231,8 +3955,6 @@ async function panelApi(req, res, url, pathname) {
         .filter(e => e.type !== 'stream' && e.type !== 'subtitle' && !/^(login|logout)-/.test(e.id))
         .map(e => ({ moduleId: mid, moduleTitle: mod.metadata.title, entryId: e.id, title: e.title, contentType: mod.metadata.contentType || '' }))),
       combos: config.comboLibraries || [],
-      catpaw: catpaw.panelState(),
-      catpawBundle: catpawBundle.panelState(),
       cache: cacheInfo(),
       preload: { enabled: config.preloadNext !== false, triggered: preloadStats.triggered, hits: preloadStats.hits, last: preloadStats.last },
       downloads: downloadInfo(),
@@ -4244,7 +3966,7 @@ async function panelApi(req, res, url, pathname) {
       bundle: bundleStatus(),
       logs: reqLog.slice(-100).reverse(),
       resolveLog: resolveLog.slice().reverse(),
-      users: config.users.map(u => ({ id: u.id, name: u.name, note: ensureUserDefaults(u).note, scopes: { ...ensureUserDefaults(u).scopes } })),
+      users: config.users.map(u => ({ id: u.id, name: u.name })),
       login: loginState(),
       modules: Object.entries(modules).map(([id, mod]) => ({
         id, title: mod.metadata.title, originalTitle: mod._origTitle || mod.metadata.title, customTitle: config.moduleTitles?.[id] || '', version: mod.metadata.version, icon: moduleIcon(id), contentType: mod.metadata.contentType || '',
@@ -4385,21 +4107,6 @@ async function panelApi(req, res, url, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
-  if (pathname === '/api/panel/update-channel' && req.method === 'POST') {
-    const body = await readBody(req);
-    const channel = body.channel === 'beta' ? 'beta' : (body.channel === 'stable' ? 'stable' : null);
-    if (!channel) return sendJson(res, 400, { error: 'channel 只能是 stable 或 beta' });
-    config.updateChannel = channel;
-    saveConfig();
-    // 切通道后旧缓存作废，立即按新通道查一次（查失败不回滚通道选择）
-    updateCheckCache = { hasUpdate: false, latestVersion: null, notes: '', url: '', sha256: '', checkedAt: null, channel };
-    try {
-      const update = await refreshUpdateCheck();
-      return sendJson(res, 200, { ok: true, channel, update });
-    } catch (e) {
-      return sendJson(res, 200, { ok: true, channel, update: null, error: e.message });
-    }
-  }
   if (pathname === '/api/panel/check-update' && req.method === 'POST') {
     try {
       return sendJson(res, 200, await refreshUpdateCheck());
@@ -4691,158 +4398,28 @@ async function panelApi(req, res, url, pathname) {
     const name = String(body.name || '').trim();
     if (!name) return sendJson(res, 400, { error: '用户名不能为空' });
     if (name.length > 64) return sendJson(res, 400, { error: '用户名太长' });
-    const hasScopes = body.scopes && typeof body.scopes === 'object';
     // 带 id = 改已有账号（可改名，密码留空不改）；不带 id = 新建（同名则改其密码，兼容旧面板）
     if (body.id) {
       const target = config.users.find(u => u.id === body.id);
       if (!target) return sendJson(res, 404, { error: '账号不存在，刷新面板再试' });
       if (config.users.some(u => u.id !== target.id && u.name === name)) return sendJson(res, 400, { error: '这个名字已被其他账号占用' });
-      ensureUserDefaults(target);
-      const nextScopes = hasScopes ? normalizeScopes(body.scopes, target.scopes) : target.scopes;
-      if (!scopesValid(nextScopes)) return sendJson(res, 400, { error: '至少保留一个内容分类' });
-      if (Object.prototype.hasOwnProperty.call(body, 'note')) target.note = normalizeNote(body.note);
-      target.scopes = nextScopes;
       const renamed = target.name !== name;
       target.name = name;
-      if (body.password) setUserPassword(target, body.password);
+      if (body.password) { target.password = hashPassword(body.password); target.subsonicPassword = String(body.password); }
       saveConfig();
-      return sendJson(res, 200, { ok: true, renamed, id: target.id, name: target.name, note: target.note, scopes: target.scopes });
+      return sendJson(res, 200, { ok: true, renamed, id: target.id, name: target.name });
     }
-    const scopes = hasScopes ? normalizeScopes(body.scopes, SCOPE_DEFAULT) : { ...SCOPE_DEFAULT };
-    if (!scopesValid(scopes)) return sendJson(res, 400, { error: '至少保留一个内容分类' });
-    const note = normalizeNote(body.note);
     if (!body.password) return sendJson(res, 400, { error: '新建账号要填密码（改已有账号请先点选账号行）' });
     const exist = config.users.find(u => u.name === name);
-    if (exist) {
-      setUserPassword(exist, body.password);
-      if (hasScopes) exist.scopes = scopes;
-      if (Object.prototype.hasOwnProperty.call(body, 'note')) exist.note = note;
-      ensureUserDefaults(exist);
-      saveConfig();
-      return sendJson(res, 200, { ok: true, id: exist.id, name, note: exist.note, scopes: exist.scopes });
-    }
+    if (exist) { exist.password = hashPassword(body.password); exist.subsonicPassword = String(body.password); saveConfig(); return sendJson(res, 200, { ok: true, id: exist.id, name }); }
     const id = 'user-' + sha(name + ':' + Date.now()).slice(0, 8);
-    const newUser = { id, name, note, scopes }; setUserPassword(newUser, body.password);
-    config.users.push(newUser);
+    config.users.push({ id, name, password: hashPassword(body.password), subsonicPassword: String(body.password) });
     saveConfig();
-    return sendJson(res, 200, { ok: true, created: true, id, name, note, scopes });
-  }
-  if (pathname === '/api/panel/catpaw/add' && req.method === 'POST') {
-    const body = await readBody(req);
-    try {
-      const source = await catpaw.addSource({ url: body.url, source: body.source });
-      return sendJson(res, 200, { ok: true, source });
-    } catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
-  }
-  if (pathname === '/api/panel/catpaw/delete' && req.method === 'POST') {
-    const body = await readBody(req);
-    try { await catpaw.removeSource(String(body.key || '')); return sendJson(res, 200, { ok: true }); }
-    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
-  }
-  if (pathname === '/api/panel/catpaw/toggle' && req.method === 'POST') {
-    const body = await readBody(req);
-    try { const source = await catpaw.setEnabled(String(body.key || ''), body.enabled !== false); return sendJson(res, 200, { ok: true, source }); }
-    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
-  }
-  if (pathname === '/api/panel/catpaw/reload' && req.method === 'POST') {
-    const body = await readBody(req);
-    try { const source = await catpaw.reloadSource(String(body.key || ''), { refetch: !!body.refetch }); return sendJson(res, 200, { ok: true, source }); }
-    catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 300) }); }
-  }
-  if (pathname === '/api/panel/catpaw-bundle/status' && req.method === 'GET') {
-    // 轻量进度轮询：只返回整包状态（不序列化媒体库 / 资源），面板 1.5s 轮询用
-    return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
-  }
-  if (pathname === '/api/panel/catpaw-bundle/subscribe' && req.method === 'POST') {
-    const body = await readBody(req);
-    const url = String(body.url || '');
-    // 默认异步：立即返回 started，后台下载/校验/启动；进度看 /status。传 { async: false } 时保持旧的阻塞式响应。
-    if (body.async !== false) {
-      try {
-        const result = catpawBundle.startSubscribe(url);
-        return sendJson(res, 200, { ok: true, started: result.started !== false, alreadyRunning: !!result.alreadyRunning, bundle: result.bundle || catpawBundle.panelState() });
-      } catch (e) {
-        const code = e && e.code === 'bad_request' ? 400 : e && e.code === 'stopping' ? 503 : 400;
-        return sendJson(res, code, { ok: false, started: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-      }
-    }
-    try {
-      await catpawBundle.subscribe(url);
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
-    } catch (e) {
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-    }
-  }
-  if ((pathname === '/api/panel/catpaw-bundle/check' || pathname === '/api/panel/catpaw-bundle/check-update') && req.method === 'POST') {
-    const body = await readBody(req);
-    if (body.async === true) {
-      try {
-        const result = catpawBundle.startCheckUpdate();
-        return sendJson(res, 200, { ...result, ok: result.ok !== false, bundle: result.bundle || catpawBundle.panelState() });
-      } catch (e) {
-        return sendJson(res, 200, { ok: false, started: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-      }
-    }
-    try {
-      const result = await catpawBundle.checkUpdate();
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ...result, ok: result.ok !== false, bundle: catpawBundle.panelState() });
-    } catch (e) {
-      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-    }
-  }
-  if (pathname === '/api/panel/catpaw-bundle/toggle' && req.method === 'POST') {
-    const body = await readBody(req);
-    try {
-      await catpawBundle.setEnabled(body.enabled !== false);
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
-    } catch (e) {
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-    }
-  }
-  if (pathname === '/api/panel/catpaw-bundle/restart' && req.method === 'POST') {
-    try {
-      await catpawBundle.restart();
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
-    } catch (e) {
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-    }
-  }
-  if (pathname === '/api/panel/catpaw-bundle/remove' && req.method === 'POST') {
-    try {
-      await catpawBundle.remove();
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
-    } catch (e) {
-      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-    }
-  }
-  if (pathname === '/api/panel/catpaw-bundle/site' && req.method === 'POST') {
-    const body = await readBody(req);
-    try {
-      await catpawBundle.setSiteEnabled(String(body.key || ''), body.enabled !== false);
-      catpaw.clearBundleCaches();
-      return sendJson(res, 200, { ok: true, bundle: catpawBundle.panelState() });
-    } catch (e) {
-      return sendJson(res, 200, { ok: false, error: String((e && e.message) || e).slice(0, 400), bundle: catpawBundle.panelState() });
-    }
+    return sendJson(res, 200, { ok: true, created: true, id, name });
   }
   return sendJson(res, 404, { error: 'not found' });
 }
 server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST}:${PORT} panel at /panel`); setTimeout(() => { const p = updater.readPending(DATA); if (p && (!p.targetVersion || p.targetVersion === APP_VERSION)) updater.clearPending(DATA); }, 15000).unref?.(); refreshCoverDiskStats(); setTimeout(() => prewarmEntryCovers(), 60000).unref?.();
-  // 猫源：启动后加载启用的猫源（导入源码并跑 /init）；猫源本身出错不能带崩主服务
-  setTimeout(() => { catpaw.loadAll().catch(() => {}); }, 800).unref?.();
-  // 猫源整包订阅：已配置且启用时才从本地文件拉起子进程（不联网），未订阅时零开销；
-  // 启动 60 秒后与每 6 小时后台比对 MD5 / 源仓清单，有变化自动更新（失败回滚旧版）
-  setTimeout(() => { catpawBundle.init().then(() => catpaw.clearBundleCaches()).catch(e => console.error('[catpaw-bundle] init 失败', e && e.message)); }, 600).unref?.();
-  setTimeout(() => { catpawBundle.autoCheckUpdate().then(r => { if (r && r.updated) catpaw.clearBundleCaches(); }).catch(() => {}); }, 60 * 1000).unref?.();
-  setInterval(() => { catpawBundle.autoCheckUpdate().then(r => { if (r && r.updated) catpaw.clearBundleCaches(); }).catch(() => {}); }, 6 * 3600 * 1000).unref?.();
   // ABS 书单后台预热：冷启动首进 personalized 不等各平台入口现拉（超时整排报错）
   // 授权加密包：启动先拉（xiaen 模块靠它加载），拉完再预热 ABS 书单；每 6 小时检查
   setTimeout(async () => { await ensureHubModules().catch(() => {}); await checkBundleUpdate().catch(() => {});
@@ -4858,18 +4435,8 @@ server.listen(PORT, HOST, () => { console.log(`[rexemby] listening http://${HOST
   setTimeout(() => checkAllPyHealth().catch(() => {}), 20000).unref?.();
   setInterval(() => checkAllPyHealth().catch(() => {}), 24 * 3600 * 1000).unref?.();
 });
-let shuttingDown = false;
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => {
-  if (shuttingDown) return;
-  shuttingDown = true;
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   console.log('[rexemby] ' + sig + ', shutting down');
-  catpaw.flush().catch(() => {});
-  try { server.close(); } catch { /* ignore */ }
-  // 先停整包子进程（正常 stop()，超时 SIGKILL），确保不留在后台占端口/内存，再退出
-  await Promise.race([catpawBundle.stop().catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
-  process.exit(0);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref?.();
 });
-// 主进程退出兜底：同步杀掉整包子进程，确保不留孤儿（子进程也监听 IPC disconnect 会自行退出）
-process.on('exit', () => { try { catpawBundle.killSync(); } catch { /* ignore */ } });
-// 猫源等第三方源码里散落的 Promise 拒绝不能把主进程带崩（只记日志）
-process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', (e && e.stack) || e); });

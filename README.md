@@ -155,6 +155,16 @@ Cookie 和登录凭据只存本地 `data/config.json`（0600），面板不回�
 - 无转码，只 DirectPlay，源是什么格式客户端就得能解什么（FLAC 需客户端支持）
 - 多用户共用同一份模块配置（Cookie 等）
 
+## 本 Fork 的改动
+
+在原版 RexEmby（8097，音乐/有声书/播客）基础上：
+
+- `src/server.js` 合入 9 个本地补丁：Subsonic t+s 鉴权、有声书 MusicAlbum 类型、AlbumIds 章节查询、媒体库封面、收藏/播放列表、音乐分区封面、音乐总库封面、6 个听书平台独立库、Audiobookshelf 书签收藏同步。
+- 新增 `catvod-emby/`：影视子服务（默认 8098），catvod 源转 Emby 媒体库，一站一库、分类文件夹、HLS 代理。catvod 第三方源包需自行放入，见其 README。
+- 新增 `live-emby/`：直播子服务（默认 8099），Angel Live 插件目录转 Emby 媒体库，一平台一库，纯 FLV 平台经 ffmpeg 转 HLS。
+
+原项目与作者署名见上方及 LICENSE（MIT）。
+
 ## License
 
 MIT
