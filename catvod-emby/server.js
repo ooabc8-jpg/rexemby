@@ -1,4 +1,5 @@
-const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+const http=require('http'),https=require('https'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+const AGENTS={http:new http.Agent({keepAlive:true,maxSockets:64,keepAliveMsecs:30000}),https:new https.Agent({keepAlive:true,maxSockets:64,keepAliveMsecs:30000})};
 const {spawn}=require('child_process');
 const ROOT=__dirname,DATA=path.join(ROOT,'data');
 fs.mkdirSync(DATA,{recursive:true});
@@ -8,7 +9,7 @@ try{PASS=fs.readFileSync(path.join(DATA,'password.txt'),'utf8').trim()||PASS}cat
 const TOKEN=crypto.createHash('sha256').update(USER+PASS).digest('hex').slice(0,32);
 let SITES=JSON.parse(fs.readFileSync(path.join(ROOT,'sites.json'),'utf8')); // [{src,key,name}]
 const BASE={1:'http://127.0.0.1:9988',2:'http://127.0.0.1:2333'};
-const cache=new Map(),pics=new Map(),playReg=new Map(),playCache=new Map();
+const cache=new Map(),pics=new Map(),playReg=new Map(),playCache=new Map(),playInflight=new Map(),playlistCache=new Map(),playlistInflight=new Map(),segCache=new Map();let segCacheBytes=0;
 let userdata={favorites:{},playlists:{}};
 try{userdata=JSON.parse(fs.readFileSync(path.join(DATA,'userdata.json'),'utf8'))}catch{}
 const saveUser=()=>fs.writeFileSync(path.join(DATA,'userdata.json'),JSON.stringify(userdata));
@@ -107,10 +108,22 @@ async function checkUpdate(){
 }
 setTimeout(checkUpdate,15000);
 setInterval(checkUpdate,24*3600*1000);
+const spiderTimeouts={1:[],2:[]};
+function noteSpiderTimeout(src){
+  const now=Date.now(),arr=spiderTimeouts[src];
+  arr.push(now);while(arr.length&&now-arr[0]>180000)arr.shift();
+  if(arr.length>=8&&children[src]&&!restarting.has(src)){
+    console.log('[watchdog] src'+src,'spider timeouts',arr.length,'restart child');
+    arr.length=0;children[src].kill('SIGTERM'); // exit handler auto-restarts
+  }
+}
 async function spider(site,act,body,timeout=30000){
   const k=site.src+site.key+act+JSON.stringify(body);
   if(act!=='play'&&cache.has(k)&&Date.now()-cache.get(k).t<600000)return cache.get(k).v;
-  const r=await fetch(`${BASE[site.src]}/spider/${site.key}/3/${act}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{}),signal:AbortSignal.timeout(timeout)});
+  let r;
+  try{
+    r=await fetch(`${BASE[site.src]}/spider/${site.key}/3/${act}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{}),signal:AbortSignal.timeout(timeout)});
+  }catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')noteSpiderTimeout(site.src);throw e}
   if(!r.ok)throw new Error('spider '+r.status);
   const j=await r.json();
   if(act!=='play')cache.set(k,{t:Date.now(),v:j});
@@ -118,13 +131,13 @@ async function spider(site,act,body,timeout=30000){
 }
 const siteByLib=id=>SITES.find(s=>libId(s)===id);
 const libId=s=>`lib-${s.src}-${s.key}`;
-async function siteHome(s){try{return await spider(s,'home',{},15000)}catch{return{class:[],list:[]}}}
+async function siteHome(s){try{return await spider(s,'home',{},10000)}catch{return{class:[],list:[]}}}
 async function siteList(s){
   const h=await siteHome(s);
   if((h.list||[]).length)return h.list;
   const cls=(h.class||[])[0];
   if(!cls)return[];
-  try{return (await spider(s,'category',{id:cls.type_id,page:1},15000)).list||[]}catch{return[]}
+  try{return (await spider(s,'category',{id:cls.type_id,page:1},10000)).list||[]}catch{return[]}
 }
 function vodItem(s,v){
   const id='v-'+b64({s:s.src,k:s.key,id:String(v.vod_id)});
@@ -137,7 +150,7 @@ function vodItem(s,v){
     UserData:{IsFavorite:!!userdata.favorites[id]}};
 }
 async function detail(s,vid){
-  const j=await spider(s,'detail',{id:vid},45000);
+  const j=await spider(s,'detail',{id:vid},25000);
   return (j.list||[])[0]||null;
 }
 async function detailSafe(s,vid){try{return await detail(s,vid)}catch(e){console.error('detail',s.key,vid,e.message);return null}}
@@ -234,30 +247,148 @@ const authed=req=>{
 async function resolvePlay(info){
   const k=JSON.stringify(info);
   const hit=playCache.get(k);
-  if(hit&&Date.now()-hit.t<600000)return hit.v;
-  const s=SITES.find(x=>x.src===info.s&&x.key===info.k);
-  if(!s)throw new Error('no site');
-  const j=await spider(s,'play',{flag:info.flag,id:info.pid},45000);
-  if(!j.url)throw new Error('no play url');
-  const v={url:j.url,headers:j.header||j.headers||{}};
-  playCache.set(k,{t:Date.now(),v});
-  console.log('play',info.k,info.id,info.flag,'parse',j.parse,String(j.url).slice(0,120));
+  if(hit&&Date.now()-hit.t<1200000)return hit.v;
+  if(playInflight.has(k))return playInflight.get(k);
+  const p=(async()=>{
+    const s=SITES.find(x=>x.src===info.s&&x.key===info.k);
+    if(!s)throw new Error('no site');
+    const t0=Date.now();
+    const j=await spider(s,'play',{flag:info.flag,id:info.pid},30000);
+    if(!j.url)throw new Error('no play url');
+    const v={url:j.url,headers:j.header||j.headers||{}};
+    playCache.set(k,{t:Date.now(),v});
+    console.log('play',info.k,info.id,info.flag,'parse',j.parse,(Date.now()-t0)+'ms',String(j.url).slice(0,120));
+    return v;
+  })();
+  playInflight.set(k,p);
+  try{return await p}finally{playInflight.delete(k)}
+}
+// keep-alive 流式上游请求，手动跟重定向
+function upstreamGet(url,headers,range,redirects=5){
+  return new Promise((resolve,reject)=>{
+    let u;try{u=new URL(url)}catch(e){return reject(e)}
+    const lib=u.protocol==='https:'?https:http;
+    const req=lib.get(u,{agent:AGENTS[u.protocol.slice(0,-1)],headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',Accept:'*/*',...headers,...(range?{Range:range}:{})}},res=>{
+      if([301,302,303,307,308].includes(res.statusCode)&&res.headers.location&&redirects>0){
+        res.resume();
+        return resolve(upstreamGet(new URL(res.headers.location,u).href,headers,range,redirects-1));
+      }
+      resolve({res,finalUrl:u.href});
+    });
+    req.setTimeout(30000,()=>req.destroy(new Error('upstream timeout')));
+    req.on('error',reject);
+  });
+}
+const segKey=(url,headers)=>url+'|'+JSON.stringify(headers||{});
+function segStore(key,buf,ct){
+  if(buf.length>8*1024*1024)return;
+  const old=segCache.get(key);if(old)segCacheBytes-=old.buf.length;
+  segCache.set(key,{buf,ct,t:Date.now()});segCacheBytes+=buf.length;
+  while(segCacheBytes>96*1024*1024&&segCache.size){const k0=segCache.keys().next().value;segCacheBytes-=segCache.get(k0).buf.length;segCache.delete(k0)}
+}
+function rewritePlaylist(text,base,headers){
+  const wrap=u=>'/proxy?u='+encodeURIComponent(new URL(u,base).href)+'&h='+encodeURIComponent(JSON.stringify(headers));
+  return text.split('\n').map(l=>{l=l.trim();if(!l)return l;
+    if(l.startsWith('#'))return l.replace(/URI="([^"]+)"/g,(m,u)=>'URI="'+wrap(u)+'"');
+    return wrap(l)}).join('\n');
+}
+async function fetchPlaylist(url,headers){
+  const k=segKey(url,headers),hit=playlistCache.get(k);
+  if(hit&&Date.now()-hit.t<60000)return hit;
+  if(playlistInflight.has(k))return playlistInflight.get(k);
+  const p=fetchPlaylistInner(url,headers,k);
+  playlistInflight.set(k,p);
+  try{return await p}finally{playlistInflight.delete(k)}
+}
+async function fetchPlaylistInner(url,headers,k){
+  const{res,finalUrl}=await upstreamGet(url,headers);
+  if(res.statusCode>=400){res.resume();throw new Error('upstream '+res.statusCode)}
+  const chunks=[];for await(const c of res)chunks.push(c);
+  const raw=Buffer.concat(chunks).toString();
+  const v={text:rewritePlaylist(raw,finalUrl,headers),raw,base:finalUrl,t:Date.now()};
+  playlistCache.set(k,v);
+  if(playlistCache.size>200)playlistCache.delete(playlistCache.keys().next().value);
   return v;
 }
+const isM3u8=(url,ct)=>/mpegurl|m3u8/i.test(ct||'')||/\.m3u8(\?|$)/i.test(url);
+async function prefetchSeg(url,headers){
+  const k=segKey(url,headers);
+  if(segCache.has(k))return;
+  try{
+    const{res}=await upstreamGet(url,headers);
+    if(res.statusCode!==200){res.resume();return}
+    const chunks=[];let n=0;
+    for await(const c of res){chunks.push(c);n+=c.length;if(n>8*1024*1024){res.destroy();return}}
+    segStore(k,Buffer.concat(chunks),res.headers['content-type']||'video/mp2t');
+  }catch{}
+}
+// 预取一集：解析地址 + m3u8 + 前2个分片，换集/起播直接命中
+const prefetching=new Set();
+async function prefetchEpisode(info){
+  const k=JSON.stringify(info);
+  if(prefetching.has(k))return;prefetching.add(k);
+  try{
+    const reg=await resolvePlay(info);
+    if(isM3u8(reg.url,'')){
+      const pl=await fetchPlaylist(reg.url,reg.headers);
+      const segs=pl.raw.split('\n').map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')).slice(0,2);
+      await Promise.all(segs.map(u=>prefetchSeg(new URL(u,pl.base).href,reg.headers)));
+    }
+  }catch(e){console.log('prefetch fail',info.k,e.message)}
+  finally{setTimeout(()=>prefetching.delete(k),60000)}
+}
+// 当前集播放时预取下两集
+async function prefetchNext(info){
+  try{
+    const s=SITES.find(x=>x.src===info.s&&x.key===info.k);if(!s)return;
+    const d=await detailSafe(s,info.id);if(!d)return;
+    const eps=episodes(s,info.id,d,info.flag);
+    const idx=eps.findIndex(e=>unb64(e.Id.slice(2)).pid===info.pid);
+    if(idx<0)return;
+    for(const e of eps.slice(idx+1,idx+3))prefetchEpisode(unb64(e.Id.slice(2)));
+  }catch{}
+}
 async function proxyFetch(res,url,headers,range){
-  const r=await fetch(url,{headers:{...headers,...(range?{Range:range}:{})},signal:AbortSignal.timeout(30000),redirect:'follow'});
-  const ct=r.headers.get('content-type')||'';
-  if(!r.ok){console.log('proxy upstream',r.status,url.slice(0,120));res.writeHead(r.status,{'Content-Type':'text/plain'});return res.end('upstream '+r.status)}
-  if(/mpegurl|m3u8/i.test(ct)||/\.m3u8(\?|$)/i.test(url)){
-    let text=await r.text();const base=new URL(r.url);
-    const wrap=u=>'/proxy?u='+encodeURIComponent(new URL(u,base).href)+'&h='+encodeURIComponent(JSON.stringify(headers));
-    text=text.split('\n').map(l=>{l=l.trim();if(!l)return l;
-      if(l.startsWith('#'))return l.replace(/URI="([^"]+)"/g,(m,u)=>'URI="'+wrap(u)+'"');
-      return wrap(l)}).join('\n');
-    res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});return res.end(text);
+  const t0=Date.now();
+  if(!range){
+    const hit=segCache.get(segKey(url,headers));
+    if(hit&&Date.now()-hit.t<600000){
+      res.writeHead(200,{'Content-Type':hit.ct,'Content-Length':hit.buf.length,'Accept-Ranges':'bytes'});
+      return res.end(hit.buf);
+    }
   }
-  res.writeHead(r.status,{'Content-Type':ct||'video/mp2t',...(r.headers.get('content-length')?{'Content-Length':r.headers.get('content-length')}:{}),...(r.headers.get('content-range')?{'Content-Range':r.headers.get('content-range')}:{}),'Accept-Ranges':'bytes'});
-  const buf=Buffer.from(await r.arrayBuffer());res.end(buf);
+  if(isM3u8(url,'')&&!range){
+    try{
+      const pl=await fetchPlaylist(url,headers);
+      res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});
+      return res.end(pl.text);
+    }catch(e){console.log('proxy playlist fail',(Date.now()-t0)+'ms',e.message);res.writeHead(502,{'Content-Type':'text/plain'});return res.end('upstream fail')}
+  }
+  let up;
+  try{up=await upstreamGet(url,headers,range)}
+  catch(e){console.log('proxy upstream fail',(Date.now()-t0)+'ms',e.message);res.writeHead(502,{'Content-Type':'text/plain'});return res.end('upstream fail')}
+  const{res:ures,finalUrl}=up;
+  const ct=ures.headers['content-type']||'';
+  if(ures.statusCode>=400){console.log('proxy upstream',ures.statusCode,url.slice(0,120));ures.resume();res.writeHead(ures.statusCode,{'Content-Type':'text/plain'});return res.end('upstream '+ures.statusCode)}
+  if(isM3u8(finalUrl,ct)){
+    const chunks=[];for await(const c of ures)chunks.push(c);
+    const raw=Buffer.concat(chunks).toString();
+    playlistCache.set(segKey(url,headers),{text:rewritePlaylist(raw,finalUrl,headers),raw,base:finalUrl,t:Date.now()});
+    res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});
+    return res.end(rewritePlaylist(raw,finalUrl,headers));
+  }
+  const out={'Content-Type':ct||'video/mp2t','Accept-Ranges':'bytes'};
+  if(ures.headers['content-length'])out['Content-Length']=ures.headers['content-length'];
+  if(ures.headers['content-range'])out['Content-Range']=ures.headers['content-range'];
+  res.writeHead(ures.statusCode,out);
+  // 流式转发不缓冲；无Range的完整分片顺带入缓存
+  const cacheIt=!range&&ures.statusCode===200;
+  const chunks=[];let n=0;
+  ures.on('data',c=>{if(cacheIt&&n<=8*1024*1024){chunks.push(c);n+=c.length}if(!res.write(c))ures.pause()});
+  res.on('drain',()=>ures.resume());
+  ures.on('end',()=>{if(cacheIt&&n<=8*1024*1024)segStore(segKey(url,headers),Buffer.concat(chunks),ct||'video/mp2t');res.end()});
+  ures.on('error',()=>res.end());
+  res.on('close',()=>ures.destroy());
 }
 const server=http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://x');let p=u.pathname.replace(/^\/emby/,'');
@@ -294,6 +425,7 @@ const server=http.createServer(async(req,res)=>{
         if(!eps.length)throw new Error('no episodes');
         info=unb64(eps[0].Id.slice(2));
       }
+      prefetchNext(info);
       const reg=await resolvePlay(info);
       return await proxyFetch(res,reg.url,reg.headers,req.headers.range);
     }
@@ -354,6 +486,7 @@ const server=http.createServer(async(req,res)=>{
         if(sid&&sid.startsWith('season-')){try{flag=unb64(sid.slice(7)).flag}catch{}}
         items=episodes(s,info.id,d,flag);
       }
+      if(showsM[2]==='Episodes'&&items.length)prefetchEpisode(unb64(items[0].Id.slice(2)));
       return json(res,200,{Items:items,TotalRecordCount:items.length});
     }
     if(/^\/Items\/[^/]+\/Similar$/.test(p)||/^\/Users\/admin\/Items\/[^/]+\/Similar$/.test(p))
@@ -367,9 +500,14 @@ const server=http.createServer(async(req,res)=>{
         if(!eps.length)throw new Error('no episodes');
         info=unb64(eps[0].Id.slice(2));s=SITES.find(x=>x.src===info.s&&x.key===info.k);
       }
-      const reg=await resolvePlay(info);const j={url:reg.url};
+      // 快速返回：解析最多等700ms，超时先回stream地址，解析在后台继续（inflight共享）
+      prefetchEpisode(info);prefetchNext(info);
+      let reg=null;
+      try{reg=await Promise.race([resolvePlay(info),new Promise(r=>setTimeout(()=>r(null),700))])}catch(e){console.log('playbackinfo resolve fail',e.message)}
+      const j={url:reg?reg.url:''};
       const tok=crypto.randomBytes(8).toString('hex');
-      playReg.set(tok,reg);
+      if(!reg){resolvePlay(info).then(r=>playReg.set(tok,r)).catch(()=>{})}
+      if(reg)playReg.set(tok,reg);
       setTimeout(()=>playReg.delete(tok),3600000);
       return json(res,200,{MediaSources:[{Id:pbM[1],Name:'play',Protocol:'Http',Path:'/stream/'+tok,
         SupportsDirectPlay:true,SupportsDirectStream:true,DirectStreamUrl:'/videos/'+pbM[1]+'/stream',Container:/\.mp4/i.test(j.url)?'mp4':'m3u8'}],PlaySessionId:tok});
@@ -445,7 +583,8 @@ const server=http.createServer(async(req,res)=>{
       if(id.startsWith('v-')){const info=unb64(id.slice(2));const s=SITES.find(x=>x.src===info.s&&x.key===info.k);
         const d=await detailSafe(s,info.id);if(!d)return json(res,200,{Id:id,Name:'',Type:'Series',IsFolder:true,ChildCount:0,ImageTags:{Primary:imgTag(id)},BackdropImageTags:[imgTag('b'+id)]});
         const item=vodItem(s,{vod_id:info.id,...d});item.Overview=d.vod_content||'';
-        item.ChildCount=episodes(s,info.id,d).length;
+        const _eps=episodes(s,info.id,d);if(_eps.length)prefetchEpisode(unb64(_eps[0].Id.slice(2)));
+        item.ChildCount=_eps.length;
         item.RecursiveItemCount=item.ChildCount;
         return json(res,200,item);}
       if(id.startsWith('season-')){const info=unb64(id.slice(7));
