@@ -28,7 +28,7 @@ function startChild(src){
   return p;
 }
 startChild(1);startChild(2);
-// ---- 自动更新源：启动时+每6小时查 md5，变了才换包重启子进程，失败保留旧版 ----
+// ---- 自动更新源：启动时+每24小时查 md5，变了才换包重启子进程，失败保留旧版 ----
 const SOURCES={1:'https://raw.githubusercontent.com/Darklessing/catvod/refs/heads/main/luyett/index.js.md5',
   2:'https://raw.githubusercontent.com/woleigedouer/CatPawOpen/main/dist/index.js.md5'};
 const md5File=path.join(DATA,'source-md5.json');
@@ -106,7 +106,7 @@ async function checkUpdate(){
   updating=false;
 }
 setTimeout(checkUpdate,15000);
-setInterval(checkUpdate,6*3600*1000);
+setInterval(checkUpdate,24*3600*1000);
 async function spider(site,act,body,timeout=30000){
   const k=site.src+site.key+act+JSON.stringify(body);
   if(act!=='play'&&cache.has(k)&&Date.now()-cache.get(k).t<600000)return cache.get(k).v;
