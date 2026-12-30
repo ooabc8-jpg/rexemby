@@ -654,7 +654,7 @@ function cachedDownload(rec) {
   delete downloadIndex[rec.id]; saveDownloadIndex(); return null;
 }
 async function serveDownloaded(req, res, rec, hit) {
-  scheduleNextPreload(rec);
+  setTimeout(() => scheduleNextPreload(rec), 6000);
   hit.lastAccess = Date.now(); downloadIndex[rec.id] = { ...downloadIndex[rec.id], lastAccess: hit.lastAccess }; saveDownloadIndex();
   const range = String(req.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
   let start = 0, end = hit.size - 1, status = 200;
@@ -676,6 +676,8 @@ async function serveDownloaded(req, res, rec, hit) {
 }
 function queueDownload(rec, resolved) {
   if (downloadCfg().enabled === false || !rec || rec.entryId || downloadInflight.has(rec.id) || cachedDownload(rec)) return;
+  if (!resolved.__dlDelayed) { resolved.__dlDelayed = true; setTimeout(() => queueDownload(rec, resolved), 15000); return; }
+  if (downloadInflight.size >= 1) return;
   let playUrl = String(resolved?.url || '');
   if (playUrl.startsWith('//')) playUrl = 'https:' + playUrl;
   if (!/^https?:\/\//i.test(playUrl) || /mpegurl|\.m3u8(?:\?|#|$)/i.test(playUrl)) return; // HLS 不落盘
@@ -1431,18 +1433,43 @@ function spMatchTimeoutMs(link) {
     }
     if (/^spq:/.test(String(link || ''))) return 45000;
   } catch { /* ignore */ }
-  return 10000; // 普通歌曲取址上限10s，超时快速失败别让Rex干等15s
+  return 8000; // 普通歌曲取址上限8s
 }
-async function resolveResource(rec) {
+const resolveFailCache = new Map();
+let resolveActive = 0, resolveActiveLow = 0; const resolveQueue = [];
+function acquireResolve(prio) {
+  return new Promise(done => { resolveQueue.push({ prio, done }); pumpResolve(); });
+}
+function pumpResolve() {
+  resolveQueue.sort((a,b) => (a.prio==='high'?0:1)-(b.prio==='high'?0:1));
+  for (let i=0;i<resolveQueue.length;i++) {
+    const q=resolveQueue[i];
+    if (resolveActive>=2) return;
+    if (q.prio!=='high' && (resolveActiveLow>=1 || resolveQueue.some(x=>x.prio==='high'))) continue;
+    resolveQueue.splice(i,1); i--; resolveActive++; if(q.prio!=='high')resolveActiveLow++;
+    q.done(() => { resolveActive--; if(q.prio!=='high')resolveActiveLow--; pumpResolve(); });
+  }
+}
+async function resolveResource(rec, prio = 'high') {
   const mod = enabledModule(rec.moduleId);
   if (!mod) throw new Error('module disabled');
   // 取址缓存 15 分钟：播放 URL 一般 10-20 分钟内有效，过期前复用免重复竞速
+  const failHit = resolveFailCache.get(rec.id);
+  if (failHit && Date.now() - failHit.at < 30000) throw new Error('no playable resource (cached fail)');
   return cached(`res:${rec.id}`, 15 * 60 * 1000, async () => {
+    const release = await acquireResolve(prio);
+    try { return await resolveResourceInner(rec, mod); }
+    catch (e) { resolveFailCache.set(rec.id, { at: Date.now() }); throw e; }
+    finally { release(); }
+  });
+}
+async function resolveResourceInner(rec, mod) {
+  return (async () => {
     const raw = rec.raw || {};
     const t0 = Date.now();
     let list = [];
     // 取址失败服务端内重试2次：以前直接502，Rex整首重试4-5次每次5-6秒，起播等半天
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       const attemptT0 = Date.now();
       try {
         list = await withTimeout(mod.loadResource({
@@ -1453,8 +1480,8 @@ async function resolveResource(rec) {
       } catch (e) { console.error('[resource]', rec.moduleId, e.message, (Date.now() - t0) + 'ms'); }
       if (Array.isArray(list) && list.some(x => x && x.url)) break;
       if (raw.videoUrl) break;
-      if (Date.now() - attemptT0 > 8000) break; // 慢失败/超时不重试，避免雪上加霜
-      if (attempt < 2) await new Promise(r => setTimeout(r, 300));
+      if (Date.now() - attemptT0 > 3000) break; // 只重试快速失败
+      if (attempt < 1) await new Promise(r => setTimeout(r, 300));
     }
     const first = Array.isArray(list) ? list.find(x => x && x.url) : null;
     const resolved = first || (raw.videoUrl ? { name: raw.title || '播放', url: raw.videoUrl, customHeaders: raw.customHeaders } : null);
@@ -1468,12 +1495,12 @@ async function resolveResource(rec) {
     if (resolveLog.length > 50) resolveLog.shift();
     console.log('[resolve]', rec.id, clean(raw.title), (Date.now() - t0) + 'ms', rec.container);
     return resolved;
-  });
+  })();
 }
 // 预热取址：打开专辑/歌单时后台解析前几首，点播放直接命中缓存（并发 2）
 const prefetchQueue = []; let prefetchRunning = 0;
 function prefetchResolve(recs) {
-  for (const rec of (recs || []).slice(0, 6)) {
+  for (const rec of (recs || []).slice(0, 2)) {
     if (!rec || rec.entryId) continue;
     const hit = cache.get(`res:${rec.id}`);
     if ((hit && Date.now() - hit.at < 15 * 60 * 1000) || inflight.has(`res:${rec.id}`)) continue;
@@ -1482,7 +1509,7 @@ function prefetchResolve(recs) {
   const pump = async () => {
     while (prefetchQueue.length && prefetchRunning < 3) {
       const rec = prefetchQueue.shift(); prefetchRunning++;
-      resolveResource(rec).catch(() => {}).finally(() => { prefetchRunning--; pump(); });
+      resolveResource(rec, 'low').catch(() => {}).finally(() => { prefetchRunning--; pump(); });
     }
   };
   pump();
@@ -1541,7 +1568,7 @@ function scheduleNextPreload(rec) {
     preloadStats.last.unshift(record); preloadStats.last = preloadStats.last.slice(0, 10);
     savePreloadStats();
     console.log('[preload]', record.from, '->', record.next);
-    resolveResource(next).then(() => { record.ok = true; preloadedIds.add(next.id); savePreloadStats(); }).catch(() => { record.ok = false; savePreloadStats(); });
+    resolveResource(next, 'low').then(() => { record.ok = true; preloadedIds.add(next.id); savePreloadStats(); }).catch(() => { record.ok = false; savePreloadStats(); });
   }).catch(() => preloadScheduled.delete(rec.id));
 }
 const MIME = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/opus', wav: 'audio/wav', ape: 'audio/ape', mgg: 'audio/ogg', mp4: 'audio/mp4' };
@@ -1549,7 +1576,6 @@ const MIME = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'au
 async function streamResource(req, res, rec) {
   const downloaded = downloadCfg().enabled !== false ? cachedDownload(rec) : null;
   if (downloaded) return serveDownloaded(req, res, rec, downloaded);
-  scheduleNextPreload(rec);
   const t0 = Date.now();
   let resolved;
   try { resolved = await resolveResource(rec); }
@@ -1582,6 +1608,7 @@ async function streamResource(req, res, rec) {
   out['content-type'] = /\.(flac|mp3|m4a|aac|ogg|opus|wav|ape|mgg|mp4)(?:\?|#|$)/i.test(playUrl) ? (MIME[container] || upType || 'audio/mpeg') : (upType || MIME[container] || 'audio/mpeg');
   if (!out['accept-ranges']) out['accept-ranges'] = 'bytes';
   res.writeHead(upstream.status, out);
+  setTimeout(() => scheduleNextPreload(rec), 6000);
   console.log('[stream]', rec.id, 'range=' + (req.headers.range || '-'), 'status=' + upstream.status, 'first-byte-headers ' + (Date.now() - t0) + 'ms');
   if (upstream.body) {
     const reader = upstream.body.getReader();
@@ -2632,7 +2659,7 @@ async function subsonicApi(req, res, url, pathname) {
       case 'getSong': {
         const rec = registry[q.get('id') || ''];
         if (!rec) return subErr(res, 70, 'Song not found');
-        prefetchResolve([rec]); scheduleNextPreload(rec);
+        prefetchResolve([rec]);
         return subJson(res, { song: subSong(rec, user.id) });
       }
       case 'getPlaylists': {
