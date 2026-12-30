@@ -284,7 +284,7 @@ function segStore(key,buf,ct){
   if(buf.length>8*1024*1024)return;
   const old=segCache.get(key);if(old)segCacheBytes-=old.buf.length;
   segCache.set(key,{buf,ct,t:Date.now()});segCacheBytes+=buf.length;
-  while(segCacheBytes>96*1024*1024&&segCache.size){const k0=segCache.keys().next().value;segCacheBytes-=segCache.get(k0).buf.length;segCache.delete(k0)}
+  while(segCacheBytes>192*1024*1024&&segCache.size){const k0=segCache.keys().next().value;segCacheBytes-=segCache.get(k0).buf.length;segCache.delete(k0)}
 }
 function rewritePlaylist(text,base,headers){
   const wrap=u=>'/proxy?u='+encodeURIComponent(new URL(u,base).href)+'&h='+encodeURIComponent(JSON.stringify(headers));
@@ -331,7 +331,7 @@ async function prefetchEpisode(info){
     const reg=await resolvePlay(info);
     if(isM3u8(reg.url,'')){
       const pl=await fetchPlaylist(reg.url,reg.headers);
-      const segs=pl.raw.split('\n').map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')).slice(0,2);
+      const segs=pl.raw.split('\n').map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')).slice(0,3);
       await Promise.all(segs.map(u=>prefetchSeg(new URL(u,pl.base).href,reg.headers)));
     }
   }catch(e){console.log('prefetch fail',info.k,e.message)}

@@ -1373,12 +1373,17 @@ async function entryItems(rec, userId, serverUrl, token, page = 1) {
   for (const raw of list) if (raw && SP_KNOWN[raw.link]) spFallbackTracks(raw.link).catch(() => {});
   await enrichSpCovers(list);
   rec.childCount = list.length; saveRegistry();
-  return list.filter(x => x && (x.link || x.id)).map((raw, i) => {
+  const mapped = list.filter(x => x && (x.link || x.id)).map((raw, i) => {
     const id = registerItem(rec.moduleId, rec.libraryId, raw, rec.id);
     // parent 被保留为真实专辑时不要用分区列表序号覆盖专辑内顺序
     if (registry[id].parentId === rec.id) registry[id].order = i;
     return toEmbyItem(registry[id], userId, serverUrl, token);
   });
+  // 有声书分类/书列表打开就预取前2条首段（low优先级）
+  if (modules[rec.moduleId]?.metadata?.contentType === 'audiobook' || String(rec.libraryId||'').startsWith('lib-audio')) {
+    for (const it of mapped.slice(0, 2)) { const r = registry[it.Id]; if (r) prefetchHead(r).catch(() => {}); }
+  }
+  return mapped;
 }
 async function detailItems(rec, userId, serverUrl, token) {
   const mod = enabledModule(rec.moduleId);
@@ -1407,9 +1412,11 @@ async function detailItems(rec, userId, serverUrl, token) {
     return toEmbyItem(registry[id], userId, serverUrl, token);
   });
   // 有声书章节列表打开就预取首章取址+首段，点播放直接命中
-  if (modules[rec.moduleId]?.metadata?.contentType === 'audiobook' && items.length) {
-    const first = registry[items[0].Id];
-    if (first) prefetchHead(first).catch(() => {});
+  if ((modules[rec.moduleId]?.metadata?.contentType === 'audiobook' || String(rec.libraryId||'').startsWith('lib-audio')) && items.length) {
+    // 首章+次章+续播章都预取：冷起播/续播直接命中首段缓存（low优先级不抢前台）
+    const targets = [items[0], items[1]];
+    for (const it of items) { const r = latestResume(it.Id); if (r?.seconds > 0 && !r.finished) { targets.push(it); break; } }
+    for (const it of targets) { const r = it && registry[it.Id]; if (r) prefetchHead(r).catch(() => {}); }
   }
   return items;
 }
@@ -1565,7 +1572,7 @@ function isAudiobookRec(rec) {
   return !!rec && (modules[rec.moduleId]?.metadata?.contentType === 'audiobook'
     || String(rec.libraryId || '').startsWith('lib-audio'));
 }
-// 首段缓存：预取下一章前 256KB，换章时先吐缓存再续拉剩余，上游首字节延迟不挡起播
+// 首段缓存：预取下一章前 512KB，换章时先吐缓存再续拉剩余，上游首字节延迟不挡起播
 const headCache = new Map(); const headInflight = new Set();
 async function prefetchHead(rec) {
   if (!rec || headInflight.has(rec.id)) return;
@@ -1578,7 +1585,7 @@ async function prefetchHead(rec) {
     if (playUrl.startsWith('//')) playUrl = 'https:' + playUrl;
     if (!/^https?:/i.test(playUrl) || /\.m3u8(?:\?|#|$)/i.test(playUrl)) return;
     const up = await withTimeout(safeFetch(playUrl, {
-      headers: { ...(resolved.customHeaders || {}), range: 'bytes=0-262143' },
+      headers: { ...(resolved.customHeaders || {}), range: 'bytes=0-524287' },
       signal: AbortSignal.timeout(10000),
     }), 10000, 'head prefetch');
     if (!up.ok && up.status !== 206) return;
@@ -1587,7 +1594,7 @@ async function prefetchHead(rec) {
     const cr = up.headers.get('content-range') || '';
     const total = Number(cr.split('/')[1]) || (up.status === 200 ? buf.length : 0);
     headCache.set(rec.id, { buf, total, url: playUrl, at: Date.now() });
-    while (headCache.size > 24) headCache.delete(headCache.keys().next().value);
+    while (headCache.size > 48) headCache.delete(headCache.keys().next().value);
     console.log('[head-prefetch]', rec.id, clean(rec.raw?.title), buf.length + 'B');
   } catch { /* 预取失败不影响播放 */ } finally { headInflight.delete(rec.id); }
 }
@@ -1606,8 +1613,8 @@ function scheduleNextPreload(rec) {
     console.log('[preload]', record.from, '->', record.next);
     resolveResource(next, 'low').then(async () => {
       record.ok = true; preloadedIds.add(next.id); savePreloadStats();
+      await prefetchHead(next);
       if (isAudiobookRec(rec)) {
-        await prefetchHead(next);
         const next2 = pickNextTrack(next);
         if (next2) { resolveResource(next2, 'low').then(() => prefetchHead(next2)).catch(() => {}); }
       }
@@ -1622,16 +1629,17 @@ async function streamResource(req, res, rec) {
   // 首段缓存命中（Range 从 0 起或无 Range）：立即吐缓存，剩余部分后台续拉拼接
   const head = headCache.get(rec.id);
   const rangeM = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
-  if (head && Date.now() - head.at < 15 * 60 * 1000 && (!rangeM || Number(rangeM[1]) === 0)) {
+  if (head && Date.now() - head.at < 15 * 60 * 1000 && (!rangeM || Number(rangeM[1]) < head.buf.length)) {
+    const wantStart = rangeM ? Number(rangeM[1]) : 0;
     const wantEnd = rangeM && rangeM[2] ? Number(rangeM[2]) : (head.total ? head.total - 1 : head.buf.length - 1);
     const container = containerOf(head.url);
     const out = { 'content-type': MIME[container] || 'audio/mpeg', 'accept-ranges': 'bytes' };
-    if (head.total) { out['content-range'] = `bytes 0-${wantEnd}/${head.total}`; out['content-length'] = wantEnd + 1; }
+    if (head.total) { out['content-range'] = `bytes ${wantStart}-${wantEnd}/${head.total}`; out['content-length'] = wantEnd - wantStart + 1; }
     res.writeHead(head.total ? 206 : 200, out);
     setTimeout(() => scheduleNextPreload(rec), isAudiobookRec(rec) ? 300 : 6000);
     console.log('[stream]', rec.id, 'range=' + (req.headers.range || '-'), 'head-cache-hit', head.buf.length + 'B');
-    if (wantEnd < head.buf.length) return res.end(head.buf.subarray(0, wantEnd + 1));
-    res.write(head.buf);
+    if (wantEnd < head.buf.length) return res.end(head.buf.subarray(wantStart, wantEnd + 1));
+    res.write(head.buf.subarray(wantStart));
     if (head.total && head.buf.length >= head.total) return res.end();
     try {
       const resolved = await resolveResource(rec);
@@ -2065,6 +2073,8 @@ const server = http.createServer(async (req, res) => {
       if (plDetail) return sendJson(res, 200, embyPlaylistItem(plDetail, user.id));
       const rec = registry[m[1]];
       if (!rec) return sendJson(res, 404, { error: 'item not found' });
+      // 有声书详情打开就后台预热章节+首章首段，点播放不等取址
+      if (!rec.entryId && (modules[rec.moduleId]?.metadata?.contentType === 'audiobook' || String(rec.libraryId||'').startsWith('lib-audio'))) detailItems(rec, '', '', '').catch(() => {});
       return sendJson(res, 200, toEmbyItem(rec, user.id, serverUrl, token));
     }
 
@@ -2073,7 +2083,7 @@ const server = http.createServer(async (req, res) => {
       if (!rec) return sendJson(res, 404, { error: 'item not found' });
       let resolved = null;
       scheduleNextPreload(rec);
-      try { resolved = await Promise.race([resolveResource(rec), new Promise(r => setTimeout(() => r(null), 1000))]); }
+      try { resolved = await Promise.race([resolveResource(rec), new Promise(r => setTimeout(() => r(null), 600))]); }
       catch (e) { console.error('[playbackinfo]', e.message); }
       return sendJson(res, 200, { MediaSources: [mediaSource(rec, serverUrl, token, resolved)], PlaySessionId: crypto.randomUUID() });
     }

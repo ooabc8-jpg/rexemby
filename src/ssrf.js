@@ -36,6 +36,7 @@ function isPrivateIp(ip) {
   return true; // 解析不了的一律拦
 }
 
+const dnsCache = new Map(); // DNS校验缓存5分钟，流代理每跳不重复解析
 async function assertPublicUrl(urlStr) {
   if (process.env.ALLOW_PRIVATE_UPSTREAM === '1') return new URL(urlStr);
   let u;
@@ -49,6 +50,8 @@ async function assertPublicUrl(urlStr) {
     if (isPrivateIp(host)) throw new Error('upstream ip blocked (ssrf): ' + host);
     return u;
   }
+  const cachedDns = dnsCache.get(host);
+  if (cachedDns && Date.now() - cachedDns.at < 5 * 60 * 1000) return u;
   let addrs;
   try { addrs = await dns.lookup(host, { all: true, verbatim: true }); }
   catch (e) { throw new Error('upstream dns failed: ' + e.message); }
@@ -56,6 +59,8 @@ async function assertPublicUrl(urlStr) {
   for (const a of addrs) {
     if (isPrivateIp(a.address)) throw new Error('upstream resolves to private ip (ssrf): ' + host);
   }
+  dnsCache.set(host, { at: Date.now() });
+  if (dnsCache.size > 500) dnsCache.delete(dnsCache.keys().next().value);
   return u;
 }
 

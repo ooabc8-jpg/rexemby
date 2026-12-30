@@ -180,13 +180,16 @@ async function ensureRegUrl(reg){
 }
 async function hlsDir(tok,reg){
   let job=hlsJobs.get(tok);
-  if(job){job.last=Date.now();return job.dir}
+  if(job){job.last=Date.now();
+    const t1=Date.now();
+    while(!fs.existsSync(path.join(job.dir,'index.m3u8'))){if(job.proc.exitCode!==null)throw new Error('ffmpeg exit');if(Date.now()-t1>20000)throw new Error('hls timeout');await new Promise(r=>setTimeout(r,100))}
+    return job.dir}
   await ensureRegUrl(reg);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'livehls-'));
   const hdr=Object.entries(reg.headers||{}).map(([k,v])=>k+': '+v).join('\r\n');
   const args=['-hide_banner','-loglevel','error'];
   if(hdr)args.push('-headers',hdr+'\r\n');
-  args.push('-i',reg.url,'-map','0:v','-map','0:a?','-c','copy','-bsf:a','aac_adtstoasc','-f','hls','-hls_time','2','-hls_list_size','8',
+  args.push('-i',reg.url,'-map','0:v','-map','0:a?','-c','copy','-bsf:a','aac_adtstoasc','-f','hls','-hls_time','1','-hls_list_size','8',
     '-hls_flags','delete_segments+independent_segments',
     '-hls_segment_filename',path.join(dir,'seg%05d.ts'),path.join(dir,'index.m3u8'));
   const proc=spawn('ffmpeg',args,{stdio:['ignore','ignore','pipe']});
@@ -199,7 +202,7 @@ async function hlsDir(tok,reg){
   while(!fs.existsSync(path.join(dir,'index.m3u8'))){
     if(proc.exitCode!==null)throw new Error('ffmpeg exit: '+err.slice(-200));
     if(Date.now()-t0>20000)throw new Error('hls timeout');
-    await new Promise(r=>setTimeout(r,300));
+    await new Promise(r=>setTimeout(r,100));
   }
   return dir;
 }
@@ -357,6 +360,7 @@ const server=http.createServer(async(req,res)=>{
       const tok=crypto.randomBytes(8).toString('hex');
       playReg.set(tok,{url:q.url||null,headers,lazy});
       playReg.set('item:'+pbM[1],tok);
+      if(q.url&&!/\.m3u8(\?|$)/i.test(q.url))hlsDir(tok,playReg.get(tok)).catch(()=>{}); // PlaybackInfo时就启动转封装，拉流不等ffmpeg
       setTimeout(()=>{playReg.delete(tok);if(playReg.get('item:'+pbM[1])===tok)playReg.delete('item:'+pbM[1])},3600000);
       // 与影视 8098 已验证 Rex 会拉流的 PlaybackInfo 完全同款：单源、Id=条目Id、相对 Path/DirectStreamUrl、无 MediaStreams
       console.log('playbackinfo',info.p,'single-source',/m3u8/i.test(q.liveCodeType||q.url||'')?'native-m3u8':'flv-to-hls');
