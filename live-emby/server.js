@@ -1,5 +1,5 @@
 // Angel Live 直播 Emby 服务（独立端口 8099，与影视 8098 分离）
-const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),zlib=require('zlib');
 const {Readable}=require('stream');
 const {spawn}=require('child_process'),os=require('os');
 const live=require('./live');
@@ -19,16 +19,22 @@ const imgTag=s=>'lv1'+crypto.createHash('md5').update(String(s)).digest('hex').s
 const normPic=p=>{if(!p)return null;p=String(p).trim();if(p.startsWith('//'))p='https:'+p;return /^https?:\/\//i.test(p)?p:null};
 live.init();
 
+const inflight=new Map();
 async function cached(key,ttl,fn){
   const hit=cache.get(key);
-  if(hit&&Date.now()-hit.t<ttl)return hit.v;
-  const v=await fn();cache.set(key,{t:Date.now(),v});return v;
+  if(hit&&Date.now()-hit.t<(hit.err?30000:ttl)){if(hit.err)throw hit.err;return hit.v}
+  if(inflight.has(key))return inflight.get(key);
+  const p=(async()=>{try{const v=await fn();cache.set(key,{t:Date.now(),v});return v}
+    catch(e){cache.set(key,{t:Date.now(),err:e});throw e}finally{inflight.delete(key)}})();
+  inflight.set(key,p);return p;
 }
 const pluginOf=id=>{const e=live.get(id);if(!e)throw new Error('plugin not loaded '+id);return e.plugin};
 const catsOf=id=>cached('cats'+id,600000,()=>pluginOf(id).getCategories({}));
 async function roomsOf(id,leaf,parentId){
-  return cached('rooms'+id+leaf.id+parentId,180000,
-    ()=>pluginOf(id).getRooms({id:String(leaf.id),parentId:String(parentId||leaf.parentId||''),page:1,category:leaf}));
+  // 抖音 leaf.parentId 是 partition_type(游戏=1/娱乐=4)，不能传父分类id(竞技=2/单机=3会空)；其他平台 leaf.parentId 即父分类id，虎牙为空回退父分类id
+  const eff=String((leaf&&leaf.parentId)||parentId||'');
+  return cached('rooms'+id+leaf.id+eff,180000,
+    ()=>pluginOf(id).getRooms({id:String(leaf.id),parentId:eff,page:1,category:leaf}));
 }
 const pad4=i=>String(i).padStart(4,'0');
 function popularity(r){
@@ -82,7 +88,7 @@ async function libItems(pid){
     if(cover)pics.set('lib-live-'+pid,cover);
   }catch(e){console.error('live home rooms',pid,e.message)}
   // 分类封面后台预热
-  for(const c of cats)resolvePic(catFolder(pid,c,'',false).Id).catch(()=>null);
+  (async()=>{for(const c of cats){await resolvePic(catFolder(pid,c,'',false).Id).catch(()=>null);await new Promise(r=>setTimeout(r,400))}})();
   return items;
 }
 async function catItems(info){
@@ -113,7 +119,15 @@ async function resolvePic(id){
     }else if(id.startsWith('lc-')){
       const info=unb64(id.slice(3));
       pic=info.icon;
-      if(!pic){
+      if(!pic&&info.leaf){
+        // 叶子分类无图标时共用父分类封面，避免几十个叶子同时拉房间列表触发平台限流(抖音)
+        const cats=await catsOf(info.p);
+        const cat=cats.find(c=>String(c.id)===String(info.parentId));
+        const leaf=cat&&((cat.subList||[])[0]||cat);
+        if(leaf){const rooms=await roomsOf(info.p,leaf,cat.id);
+          pic=normPic((rooms||[]).find(r=>normPic(r.roomCover))?.roomCover)}
+        if(!pic)pic=pics.get('lib-live-'+info.p)||null;
+      }else if(!pic){
         const items=await catItems(info);
         const room=items.find(i=>i.Id.startsWith('lr-'));
         if(room)pic=await resolvePic(room.Id);
@@ -189,7 +203,7 @@ async function hlsDir(tok,reg){
   const hdr=Object.entries(reg.headers||{}).map(([k,v])=>k+': '+v).join('\r\n');
   const args=['-hide_banner','-loglevel','error'];
   if(hdr)args.push('-headers',hdr+'\r\n');
-  args.push('-i',reg.url,'-map','0:v','-map','0:a?','-c','copy','-bsf:a','aac_adtstoasc','-f','hls','-hls_time','1','-hls_list_size','8',
+  args.push('-i',reg.url,'-map','0:v','-map','0:a?','-c','copy','-bsf:a','aac_adtstoasc','-f','hls','-hls_time','1','-hls_init_time','0.5','-hls_list_size','6',
     '-hls_flags','delete_segments+independent_segments',
     '-hls_segment_filename',path.join(dir,'seg%05d.ts'),path.join(dir,'index.m3u8'));
   const proc=spawn('ffmpeg',args,{stdio:['ignore','ignore','pipe']});
@@ -209,7 +223,43 @@ async function hlsDir(tok,reg){
 setInterval(()=>{const now=Date.now();
   for(const [tok,job] of hlsJobs)if(now-job.last>90000){try{job.proc.kill('SIGKILL')}catch{}}
 },30000);
-const server=http.createServer(async(req,res)=>{
+// 详情页预热：提前取播放地址+启动转封装，点播放时直接复用
+const prewarmAt=new Map();
+async function buildReg(info){
+  const plugin=pluginOf(info.p);
+  let pb;try{pb=await plugin.getPlayback({roomId:info.roomId,userId:info.userId||null})}
+  catch(e){await new Promise(r=>setTimeout(r,1200));pb=await plugin.getPlayback({roomId:info.roomId,userId:info.userId||null})}
+  const qs=[];
+  for(const line of pb||[])for(const q of (line.qualitys||[])){
+    const lazy=!q.url&&q.requestContext&&typeof plugin.refreshPlayback==='function'
+      ?()=>plugin.refreshPlayback({roomId:info.roomId,quality:q}):null;
+    if(q.url||lazy)qs.push({q,lazy});
+  }
+  if(!qs.length)throw new Error('no play url');
+  // 原生m3u8优先；FLV选<=4000码率档(原画分片太大手机缓冲慢)，无则最低档
+  const m3=qs.filter(x=>/m3u8/i.test(x.q.liveCodeType||x.q.url||''));
+  let pick;
+  if(m3.length)pick=m3[0];
+  else{const capped=qs.filter(x=>Number(x.q.qn||0)>0&&Number(x.q.qn)<=4000)
+      .sort((a,b)=>Number(b.q.qn)-Number(a.q.qn));
+    pick=capped[0]||qs.slice().sort((a,b)=>(Number(a.q.qn)||99999)-(Number(b.q.qn)||99999))[0]}
+  const {q,lazy}=pick;
+  const headers={...(q.headers||{})};
+  if(q.userAgent&&!Object.keys(headers).some(k=>k.toLowerCase()==='user-agent'))headers['User-Agent']=q.userAgent;
+  const tok=crypto.randomBytes(8).toString('hex');
+  playReg.set(tok,{url:q.url||null,headers,lazy,qn:q.qn});
+  setTimeout(()=>playReg.delete(tok),3600000);
+  if(q.url&&!/\.m3u8(\?|$)/i.test(q.url))hlsDir(tok,playReg.get(tok)).catch(()=>{});
+  return tok;
+}
+function prewarm(info,itemId){
+  const now=Date.now();
+  if(now-(prewarmAt.get(itemId)||0)<60000)return;
+  prewarmAt.set(itemId,now);
+  buildReg(info).then(tok=>{playReg.set('item:'+itemId,tok);playReg.set('itemAt:'+itemId,now);
+    console.log('prewarm',info.p,'qn',playReg.get(tok)?.qn)}).catch(e=>console.log('prewarm fail',info.p,e.message));
+}
+const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}catch{}
   const u=new URL(req.url,'http://x');let p=u.pathname.replace(/^\/emby/,'');
   if(!p.includes('/Images/'))console.log('req',req.method,p.slice(0,80),u.searchParams.get('ParentId')?'ParentId='+u.searchParams.get('ParentId').slice(0,40):'',u.searchParams.get('IncludeItemTypes')||'');
   try{
@@ -234,7 +284,9 @@ const server=http.createServer(async(req,res)=>{
       const file=path.join(dir,path.basename(hlsM[2]));
       if(!fs.existsSync(file))return json(res,404,{error:'no seg'});
       const ct=file.endsWith('.m3u8')?'application/vnd.apple.mpegurl':'video/mp2t';
-      res.writeHead(200,{'Content-Type':ct,'Cache-Control':'no-cache'});
+      const t0=Date.now(),sz=fs.statSync(file).size;
+      res.on('finish',()=>console.log('hls-seg',path.basename(file),sz+'B',(Date.now()-t0)+'ms'));
+      res.writeHead(200,{'Content-Type':ct,'Content-Length':sz,'Cache-Control':'no-cache'});
       return fs.createReadStream(file).pipe(res);
     }
     if(p.startsWith('/stream/')){
@@ -272,6 +324,9 @@ const server=http.createServer(async(req,res)=>{
         const dir=await hlsDir(tok,reg);
         let text=fs.readFileSync(path.join(dir,'index.m3u8'),'utf8');
         text=text.split('\n').map(l=>l.trim()&&!l.startsWith('#')?'/hls/'+tok+'/'+l.trim():l).join('\n');
+        if(/gzip/.test(req.headers['accept-encoding']||'')){const gz=zlib.gzipSync(text);
+          res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl','Content-Encoding':'gzip','Content-Length':gz.length,'Cache-Control':'no-cache'});
+          return res.end(gz)}
         res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl','Cache-Control':'no-cache'});
         return res.end(text);
       }
@@ -340,30 +395,12 @@ const server=http.createServer(async(req,res)=>{
     }
     const pbM=p.match(/^\/Items\/([^/]+)\/PlaybackInfo$/);
     if(pbM){
-      const reqBody=await readBody(req).catch(()=>({}));
-      console.log('playbackinfo-req',JSON.stringify(reqBody).slice(0,600));
+      const t0=Date.now();
       const info=unb64(pbM[1].slice(3));
-      const plugin=pluginOf(info.p);
-      let pb;try{pb=await plugin.getPlayback({roomId:info.roomId,userId:info.userId||null})}catch(e){await new Promise(r=>setTimeout(r,1500));pb=await plugin.getPlayback({roomId:info.roomId,userId:info.userId||null})}
-      const qs=[];
-      for(const line of pb||[])for(const q of (line.qualitys||[])){
-        const lazy=!q.url&&q.requestContext&&typeof plugin.refreshPlayback==='function'
-          ?()=>plugin.refreshPlayback({roomId:info.roomId,quality:q}):null;
-        if(q.url||lazy)qs.push({q,lazy});
-      }
-      if(!qs.length)throw new Error('no play url');
-      // 优先原生 m3u8，其次最高画质 FLV（/videos 流里转 HLS）
-      qs.sort((a,b)=>(/m3u8/i.test(a.q.liveCodeType||a.q.url||'')?0:1)-(/m3u8/i.test(b.q.liveCodeType||b.q.url||'')?0:1));
-      const {q,lazy}=qs[0];
-      const headers={...(q.headers||{})};
-      if(q.userAgent&&!Object.keys(headers).some(k=>k.toLowerCase()==='user-agent'))headers['User-Agent']=q.userAgent;
-      const tok=crypto.randomBytes(8).toString('hex');
-      playReg.set(tok,{url:q.url||null,headers,lazy});
-      playReg.set('item:'+pbM[1],tok);
-      if(q.url&&!/\.m3u8(\?|$)/i.test(q.url))hlsDir(tok,playReg.get(tok)).catch(()=>{}); // PlaybackInfo时就启动转封装，拉流不等ffmpeg
-      setTimeout(()=>{playReg.delete(tok);if(playReg.get('item:'+pbM[1])===tok)playReg.delete('item:'+pbM[1])},3600000);
-      // 与影视 8098 已验证 Rex 会拉流的 PlaybackInfo 完全同款：单源、Id=条目Id、相对 Path/DirectStreamUrl、无 MediaStreams
-      console.log('playbackinfo',info.p,'single-source',/m3u8/i.test(q.liveCodeType||q.url||'')?'native-m3u8':'flv-to-hls');
+      let tok=playReg.get('item:'+pbM[1]);
+      const fresh=tok&&playReg.get(tok)&&Date.now()-(playReg.get('itemAt:'+pbM[1])||0)<120000;
+      if(!fresh){tok=await buildReg(info);playReg.set('item:'+pbM[1],tok);playReg.set('itemAt:'+pbM[1],Date.now())}
+      console.log('playbackinfo',info.p,(Date.now()-t0)+'ms','qn',playReg.get(tok)?.qn,fresh?'prewarm-hit':'cold');
       return json(res,200,{MediaSources:[{Id:pbM[1],Name:'直播',Protocol:'Http',Path:'/stream/'+tok,
         SupportsDirectPlay:true,SupportsDirectStream:true,DirectStreamUrl:'/videos/'+pbM[1]+'/stream',Container:'m3u8'}],PlaySessionId:tok});
     }
@@ -419,6 +456,7 @@ const server=http.createServer(async(req,res)=>{
       }
       if(id.startsWith('lr-')){
         const info=unb64(id.slice(3));
+        prewarm(info,id);
         return json(res,200,roomItem(info.p,{roomId:info.roomId,userId:info.userId,roomCover:info.cover,roomTitle:info.title,userName:info.user}));
       }
       return json(res,200,{Id:id,Name:id,Type:'Folder',IsFolder:true});
@@ -427,4 +465,5 @@ const server=http.createServer(async(req,res)=>{
     return json(res,404,{error:'not found '+p});
   }catch(e){console.error(p,e.message);return json(res,500,{error:e.message})}
 });
+server.keepAliveTimeout=65000;server.headersTimeout=66000;
 server.listen(PORT,'0.0.0.0',()=>console.log('live-emby',PORT));

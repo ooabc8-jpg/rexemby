@@ -1,4 +1,4 @@
-const http=require('http'),https=require('https'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+const http=require('http'),https=require('https'),fs=require('fs'),path=require('path'),crypto=require('crypto'),zlib=require('zlib');
 const AGENTS={http:new http.Agent({keepAlive:true,maxSockets:64,keepAliveMsecs:30000}),https:new https.Agent({keepAlive:true,maxSockets:64,keepAliveMsecs:30000})};
 const {spawn}=require('child_process');
 const ROOT=__dirname,DATA=path.join(ROOT,'data');
@@ -264,14 +264,14 @@ async function resolvePlay(info){
   try{return await p}finally{playInflight.delete(k)}
 }
 // keep-alive 流式上游请求，手动跟重定向
-function upstreamGet(url,headers,range,redirects=5){
+function upstreamGet(url,headers,range,redirects=5,gzipOk=false){
   return new Promise((resolve,reject)=>{
     let u;try{u=new URL(url)}catch(e){return reject(e)}
     const lib=u.protocol==='https:'?https:http;
-    const req=lib.get(u,{agent:AGENTS[u.protocol.slice(0,-1)],headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',Accept:'*/*',...headers,...(range?{Range:range}:{})}},res=>{
+    const req=lib.get(u,{agent:AGENTS[u.protocol.slice(0,-1)],headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',Accept:'*/*',...(gzipOk?{'Accept-Encoding':'gzip'}:{}),...headers,...(range?{Range:range}:{})}},res=>{
       if([301,302,303,307,308].includes(res.statusCode)&&res.headers.location&&redirects>0){
         res.resume();
-        return resolve(upstreamGet(new URL(res.headers.location,u).href,headers,range,redirects-1));
+        return resolve(upstreamGet(new URL(res.headers.location,u).href,headers,range,redirects-1,gzipOk));
       }
       resolve({res,finalUrl:u.href});
     });
@@ -286,27 +286,56 @@ function segStore(key,buf,ct){
   segCache.set(key,{buf,ct,t:Date.now()});segCacheBytes+=buf.length;
   while(segCacheBytes>192*1024*1024&&segCache.size){const k0=segCache.keys().next().value;segCacheBytes-=segCache.get(k0).buf.length;segCache.delete(k0)}
 }
+const segReg=new Map(),headersReg=new Map();
+function regHeaders(headers){const h=crypto.createHash('md5').update(JSON.stringify(headers||{})).digest('hex').slice(0,12);
+  headersReg.set(h,headers||{});return h}
 function rewritePlaylist(text,base,headers){
-  const wrap=u=>'/proxy?u='+encodeURIComponent(new URL(u,base).href)+'&h='+encodeURIComponent(JSON.stringify(headers));
-  return text.split('\n').map(l=>{l=l.trim();if(!l)return l;
+  // 分片改短URL /seg/<tok>/<idx>：原长URL播放列表可达800KB，手机下载+解析拖慢起播
+  const tok=crypto.createHash('md5').update(base+JSON.stringify(headers||{})).digest('hex').slice(0,12);
+  const hh=regHeaders(headers);
+  const wrap=u=>'/proxy?u='+encodeURIComponent(new URL(u,base).href)+'&h='+hh;
+  const segs=[];let idx=0;
+  const out=text.split('\n').map(l=>{l=l.trim();if(!l)return l;
     if(l.startsWith('#'))return l.replace(/URI="([^"]+)"/g,(m,u)=>'URI="'+wrap(u)+'"');
-    return wrap(l)}).join('\n');
+    segs.push(new URL(l,base).href);return '/seg/'+tok+'/'+(idx++)}).join('\n');
+  segReg.set(tok,{segs,headers:headers||{},t:Date.now()});
+  if(segReg.size>500){const k0=segReg.keys().next().value;segReg.delete(k0)}
+  return out;
 }
+function sendPlaylist(req,res,text){
+  const buf=Buffer.from(text);
+  if(/gzip/.test(req.headers['accept-encoding']||'')){
+    const gz=zlib.gzipSync(buf);
+    res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl','Content-Encoding':'gzip','Content-Length':gz.length});
+    return res.end(gz);
+  }
+  res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl','Content-Length':buf.length});
+  return res.end(buf);
+}
+const plDiskDir=path.join(DATA,'playlist-cache');fs.mkdirSync(plDiskDir,{recursive:true});
 async function fetchPlaylist(url,headers){
   const k=segKey(url,headers),hit=playlistCache.get(k);
-  if(hit&&Date.now()-hit.t<60000)return hit;
+  if(hit&&Date.now()-hit.t<600000)return hit;
+  try{const f=path.join(plDiskDir,crypto.createHash('md5').update(k).digest('hex')+'.json');
+    const d=JSON.parse(fs.readFileSync(f,'utf8'));
+    if(Date.now()-d.t<86400000){const v={text:rewritePlaylist(d.raw,d.base,headers),raw:d.raw,base:d.base,t:d.t};
+      playlistCache.set(k,v);return v}}catch{}
   if(playlistInflight.has(k))return playlistInflight.get(k);
   const p=fetchPlaylistInner(url,headers,k);
   playlistInflight.set(k,p);
   try{return await p}finally{playlistInflight.delete(k)}
 }
 async function fetchPlaylistInner(url,headers,k){
-  const{res,finalUrl}=await upstreamGet(url,headers);
+  const{res,finalUrl}=await upstreamGet(url,headers,null,5,true);
   if(res.statusCode>=400){res.resume();throw new Error('upstream '+res.statusCode)}
   const chunks=[];for await(const c of res)chunks.push(c);
-  const raw=Buffer.concat(chunks).toString();
+  let buf=Buffer.concat(chunks);
+  if(/gzip/.test(res.headers['content-encoding']||''))buf=zlib.gunzipSync(buf);
+  const raw=buf.toString();
   const v={text:rewritePlaylist(raw,finalUrl,headers),raw,base:finalUrl,t:Date.now()};
   playlistCache.set(k,v);
+  try{fs.writeFileSync(path.join(plDiskDir,crypto.createHash('md5').update(k).digest('hex')+'.json'),
+    JSON.stringify({raw,base:finalUrl,t:v.t}))}catch{}
   if(playlistCache.size>200)playlistCache.delete(playlistCache.keys().next().value);
   return v;
 }
@@ -348,7 +377,7 @@ async function prefetchNext(info){
     for(const e of eps.slice(idx+1,idx+3))prefetchEpisode(unb64(e.Id.slice(2)));
   }catch{}
 }
-async function proxyFetch(res,url,headers,range){
+async function proxyFetch(res,url,headers,range,req){
   const t0=Date.now();
   if(!range){
     const hit=segCache.get(segKey(url,headers));
@@ -360,8 +389,8 @@ async function proxyFetch(res,url,headers,range){
   if(isM3u8(url,'')&&!range){
     try{
       const pl=await fetchPlaylist(url,headers);
-      res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});
-      return res.end(pl.text);
+      console.log('playlist',(Date.now()-t0)+'ms',pl.text.length+'B');
+      return sendPlaylist(req||{headers:{}},res,pl.text);
     }catch(e){console.log('proxy playlist fail',(Date.now()-t0)+'ms',e.message);res.writeHead(502,{'Content-Type':'text/plain'});return res.end('upstream fail')}
   }
   let up;
@@ -373,9 +402,10 @@ async function proxyFetch(res,url,headers,range){
   if(isM3u8(finalUrl,ct)){
     const chunks=[];for await(const c of ures)chunks.push(c);
     const raw=Buffer.concat(chunks).toString();
-    playlistCache.set(segKey(url,headers),{text:rewritePlaylist(raw,finalUrl,headers),raw,base:finalUrl,t:Date.now()});
-    res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});
-    return res.end(rewritePlaylist(raw,finalUrl,headers));
+    const text=rewritePlaylist(raw,finalUrl,headers);
+    playlistCache.set(segKey(url,headers),{text,raw,base:finalUrl,t:Date.now()});
+    console.log('playlist',(Date.now()-t0)+'ms',text.length+'B');
+    return sendPlaylist(req||{headers:{}},res,text);
   }
   const out={'Content-Type':ct||'video/mp2t','Accept-Ranges':'bytes'};
   if(ures.headers['content-length'])out['Content-Length']=ures.headers['content-length'];
@@ -386,11 +416,11 @@ async function proxyFetch(res,url,headers,range){
   const chunks=[];let n=0;
   ures.on('data',c=>{if(cacheIt&&n<=8*1024*1024){chunks.push(c);n+=c.length}if(!res.write(c))ures.pause()});
   res.on('drain',()=>ures.resume());
-  ures.on('end',()=>{if(cacheIt&&n<=8*1024*1024)segStore(segKey(url,headers),Buffer.concat(chunks),ct||'video/mp2t');res.end()});
+  ures.on('end',()=>{if(cacheIt&&n<=8*1024*1024)segStore(segKey(url,headers),Buffer.concat(chunks),ct||'video/mp2t');console.log('seg',(Date.now()-t0)+'ms',n+'B');res.end()});
   ures.on('error',()=>res.end());
   res.on('close',()=>ures.destroy());
 }
-const server=http.createServer(async(req,res)=>{
+const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}catch{}
   const u=new URL(req.url,'http://x');let p=u.pathname.replace(/^\/emby/,'');
   if(!p.includes('/Images/')&&p!=='/proxy'&&!p.startsWith('/stream/')&&!/^\/videos\//i.test(p))
     console.log('req',req.method,p,u.searchParams.get('ParentId')?'ParentId='+u.searchParams.get('ParentId').slice(0,30):'',u.searchParams.get('IncludeItemTypes')||'');
@@ -404,14 +434,22 @@ const server=http.createServer(async(req,res)=>{
       return json(res,401,{error:'bad login'});
     }
     // Rex 拉图不带 token，图片接口免鉴权（同 RexEmby 补丁经验）
-    if(!authed(req)&&!p.startsWith('/proxy')&&!p.startsWith('/stream')&&!/^\/videos\//i.test(p)&&!/^\/Items\/[^/]+\/Images\//.test(p))return json(res,401,{error:'unauthorized'});
+    if(!authed(req)&&!p.startsWith('/proxy')&&!p.startsWith('/seg/')&&!p.startsWith('/stream')&&!/^\/videos\//i.test(p)&&!/^\/Items\/[^/]+\/Images\//.test(p))return json(res,401,{error:'unauthorized'});
     if(p==='/proxy'){
-      return await proxyFetch(res,u.searchParams.get('u'),JSON.parse(u.searchParams.get('h')||'{}'),req.headers.range);
+      const hp=u.searchParams.get('h')||'{}';
+      const hdrs=hp.startsWith('{')?JSON.parse(hp):(headersReg.get(hp)||{});
+      return await proxyFetch(res,u.searchParams.get('u'),hdrs,req.headers.range,req);
+    }
+    const segM=p.match(/^\/seg\/([a-f0-9]+)\/(\d+)$/);
+    if(segM){
+      const reg=segReg.get(segM[1]);const segUrl=reg&&reg.segs[Number(segM[2])];
+      if(!segUrl)return json(res,404,{error:'seg expired'});
+      return await proxyFetch(res,segUrl,reg.headers,req.headers.range,req);
     }
     if(p.startsWith('/stream/')){
       const reg=playReg.get(p.slice(8));
       if(!reg)return json(res,404,{error:'expired'});
-      return await proxyFetch(res,reg.url,reg.headers,req.headers.range);
+      return await proxyFetch(res,reg.url,reg.headers,req.headers.range,req);
     }
 
     const vidM=p.match(/^\/videos\/([^/]+)\/stream(?:\.[a-z0-9]+)?$/i);
@@ -427,7 +465,7 @@ const server=http.createServer(async(req,res)=>{
       }
       prefetchNext(info);
       const reg=await resolvePlay(info);
-      return await proxyFetch(res,reg.url,reg.headers,req.headers.range);
+      return await proxyFetch(res,reg.url,reg.headers,req.headers.range,req);
     }
     if(p==='/Users/admin'||p==='/Users/Me')
       return json(res,200,{Id:'admin',Name:USER,ServerId:'catvodemby',Policy:{IsAdministrator:true}});
@@ -601,4 +639,5 @@ const server=http.createServer(async(req,res)=>{
     return json(res,404,{error:'not found '+p});
   }catch(e){console.error(p,e.message);return json(res,500,{error:e.message})}
 });
+server.keepAliveTimeout=65000;server.headersTimeout=66000;
 server.listen(PORT,'0.0.0.0',()=>console.log('catvod-emby',PORT,'sites',SITES.length));
