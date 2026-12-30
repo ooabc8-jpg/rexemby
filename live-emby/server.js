@@ -15,7 +15,7 @@ try{userdata=JSON.parse(fs.readFileSync(path.join(DATA,'userdata.json'),'utf8'))
 const saveUser=()=>fs.writeFileSync(path.join(DATA,'userdata.json'),JSON.stringify(userdata));
 const b64=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
 const unb64=s=>JSON.parse(Buffer.from(s,'base64url').toString());
-const imgTag=s=>'lv1'+crypto.createHash('md5').update(String(s)).digest('hex').slice(0,10);
+const imgTag=s=>'lv2'+crypto.createHash('md5').update(String(s)).digest('hex').slice(0,10);
 const normPic=p=>{if(!p)return null;p=String(p).trim();if(p.startsWith('//'))p='https:'+p;return /^https?:\/\//i.test(p)?p:null};
 live.init();
 
@@ -97,13 +97,26 @@ async function catItems(info){
     const cat=cats.find(c=>String(c.id)===info.catId);
     if(!cat)return[];
     const leaves=cat.subList||[];
-    if(leaves.length>1)return leaves.map((l,i)=>catFolder(info.p,l,cat.id,true,i));
+    if(leaves.length>1){const folders=leaves.map((l,i)=>catFolder(info.p,l,cat.id,true,i));
+      (async()=>{for(const f of folders){await resolvePic(f.Id).catch(()=>null);await new Promise(r=>setTimeout(r,250))}})();
+      return folders}
     const leaf=leaves[0]||cat;
     const rooms=await roomsOf(info.p,leaf,cat.id);
     return roomsToItems(info.p,rooms);
   }
   const rooms=await roomsOf(info.p,info.leaf,info.parentId);
   return roomsToItems(info.p,rooms);
+}
+let picActive=0;const picQueue=[];
+function leafCover(info){
+  return new Promise(resolve=>{
+    const run=async()=>{picActive++;
+      try{const rooms=await roomsOf(info.p,info.leaf,info.parentId);
+        resolve(normPic((rooms||[]).find(r=>normPic(r.roomCover))?.roomCover)||null)}
+      catch{resolve(null)}
+      finally{picActive--;const nxt=picQueue.shift();if(nxt)nxt()}};
+    if(picActive<2)run();else picQueue.push(run);
+  });
 }
 async function resolvePic(id){
   if(pics.has(id))return pics.get(id);
@@ -120,12 +133,8 @@ async function resolvePic(id){
       const info=unb64(id.slice(3));
       pic=info.icon;
       if(!pic&&info.leaf){
-        // 叶子分类无图标时共用父分类封面，避免几十个叶子同时拉房间列表触发平台限流(抖音)
-        const cats=await catsOf(info.p);
-        const cat=cats.find(c=>String(c.id)===String(info.parentId));
-        const leaf=cat&&((cat.subList||[])[0]||cat);
-        if(leaf){const rooms=await roomsOf(info.p,leaf,cat.id);
-          pic=normPic((rooms||[]).find(r=>normPic(r.roomCover))?.roomCover)}
+        // 叶子分类用自己第一间房的封面；并发限2串行排队防平台限流(抖音几十个叶子)
+        pic=await leafCover(info);
         if(!pic)pic=pics.get('lib-live-'+info.p)||null;
       }else if(!pic){
         const items=await catItems(info);
@@ -439,6 +448,10 @@ const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}
       }else if(types&&!parent)items=items.filter(i=>types.split(',').includes(i.Type));
       const limit=parseInt(u.searchParams.get('Limit'))||0;
       if(limit>0)items=items.slice(0,limit);
+      // 房间列表页提前预热前2间，点进去不用等取址
+      if(parent&&(parent.startsWith('lc-')||parent.startsWith('lib-live-')))
+        items.filter(i=>i.Id.startsWith('lr-')).slice(0,2)
+          .forEach((it,i)=>setTimeout(()=>{try{prewarm(unb64(it.Id.slice(3)),it.Id)}catch{}},i*1200));
       return json(res,200,{Items:items,TotalRecordCount:items.length});
     }
     const itemM=p.match(/^\/Users\/admin\/Items\/([^/]+)$/)||p.match(/^\/Items\/([^/]+)$/);

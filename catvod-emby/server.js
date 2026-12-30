@@ -9,7 +9,7 @@ try{PASS=fs.readFileSync(path.join(DATA,'password.txt'),'utf8').trim()||PASS}cat
 const TOKEN=crypto.createHash('sha256').update(USER+PASS).digest('hex').slice(0,32);
 let SITES=JSON.parse(fs.readFileSync(path.join(ROOT,'sites.json'),'utf8')); // [{src,key,name}]
 const BASE={1:'http://127.0.0.1:9988',2:'http://127.0.0.1:2333'};
-const cache=new Map(),pics=new Map(),playReg=new Map(),playCache=new Map(),playInflight=new Map(),playlistCache=new Map(),playlistInflight=new Map(),segCache=new Map();let segCacheBytes=0;
+const cache=new Map(),pics=new Map(),playReg=new Map(),playCache=new Map(),playInflight=new Map(),playlistCache=new Map(),playlistInflight=new Map(),segCache=new Map(),plByEp=new Map();let segCacheBytes=0;
 let userdata={favorites:{},playlists:{}};
 try{userdata=JSON.parse(fs.readFileSync(path.join(DATA,'userdata.json'),'utf8'))}catch{}
 const saveUser=()=>fs.writeFileSync(path.join(DATA,'userdata.json'),JSON.stringify(userdata));
@@ -313,15 +313,17 @@ function sendPlaylist(req,res,text){
   return res.end(buf);
 }
 const plDiskDir=path.join(DATA,'playlist-cache');fs.mkdirSync(plDiskDir,{recursive:true});
-async function fetchPlaylist(url,headers){
+async function fetchPlaylist(url,headers,epKey){
+  if(epKey){const eh=plByEp.get(epKey);if(eh&&Date.now()-eh.t<600000)return eh}
   const k=segKey(url,headers),hit=playlistCache.get(k);
+  if(hit&&Date.now()-hit.t<600000&&epKey)plByEp.set(epKey,hit);
   if(hit&&Date.now()-hit.t<600000)return hit;
   try{const f=path.join(plDiskDir,crypto.createHash('md5').update(k).digest('hex')+'.json');
     const d=JSON.parse(fs.readFileSync(f,'utf8'));
     if(Date.now()-d.t<86400000){const v={text:rewritePlaylist(d.raw,d.base,headers),raw:d.raw,base:d.base,t:d.t};
       playlistCache.set(k,v);return v}}catch{}
   if(playlistInflight.has(k))return playlistInflight.get(k);
-  const p=fetchPlaylistInner(url,headers,k);
+  const p=fetchPlaylistInner(url,headers,k).then(v=>{if(epKey)plByEp.set(epKey,v);return v});
   playlistInflight.set(k,p);
   try{return await p}finally{playlistInflight.delete(k)}
 }
@@ -353,18 +355,34 @@ async function prefetchSeg(url,headers){
 }
 // 预取一集：解析地址 + m3u8 + 前2个分片，换集/起播直接命中
 const prefetching=new Set();
-async function prefetchEpisode(info){
+async function prefetchEpisode(info,segN=3){
   const k=JSON.stringify(info);
   if(prefetching.has(k))return;prefetching.add(k);
   try{
     const reg=await resolvePlay(info);
     if(isM3u8(reg.url,'')){
-      const pl=await fetchPlaylist(reg.url,reg.headers);
-      const segs=pl.raw.split('\n').map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')).slice(0,3);
-      await Promise.all(segs.map(u=>prefetchSeg(new URL(u,pl.base).href,reg.headers)));
+      const pl=await fetchPlaylist(reg.url,reg.headers,k);
+      const segs=pl.raw.split('\n').map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')).slice(0,segN);
+      if(segs.length)await prefetchSeg(new URL(segs[0],pl.base).href,reg.headers);
+      for(const u of segs.slice(1))prefetchSeg(new URL(u,pl.base).href,reg.headers);
     }
   }catch(e){console.log('prefetch fail',info.k,e.message)}
   finally{setTimeout(()=>prefetching.delete(k),60000)}
+}
+// 详情/集列表：前3集都预取(续播常不是第1集)，第1集3分片、后2集各首分片，错开启动
+function prefetchEps(eps){
+  eps.slice(0,3).forEach((e,i)=>setTimeout(()=>prefetchEpisode(unb64(e.Id.slice(2)),i===0?3:1),i*700));
+}
+// 列表页：前3个标题提前预取首集播放列表+首分片，海报点进去已热
+const titlePrefetchAt=new Map();
+function prefetchTitles(s,vods){
+  (vods||[]).slice(0,3).forEach((v,i)=>{
+    const key=s.src+'|'+s.key+'|'+v.vod_id;
+    if(Date.now()-(titlePrefetchAt.get(key)||0)<600000)return;
+    titlePrefetchAt.set(key,Date.now());
+    setTimeout(async()=>{try{const d=await detailSafe(s,v.vod_id);if(!d)return;
+      const eps=episodes(s,v.vod_id,d);if(eps.length)prefetchEpisode(unb64(eps[0].Id.slice(2)),1)}catch{}},i*900);
+  });
 }
 // 当前集播放时预取下两集
 async function prefetchNext(info){
@@ -377,7 +395,24 @@ async function prefetchNext(info){
     for(const e of eps.slice(idx+1,idx+3))prefetchEpisode(unb64(e.Id.slice(2)));
   }catch{}
 }
-async function proxyFetch(res,url,headers,range,req){
+async function proxyFetch(res,url,headers,range,req,epKey){
+  // Rex 对分片先 HEAD 探测：只回头不下载整片，避免和正式 GET 抢带宽
+  if(req&&req.method==='HEAD'){
+    const hit=segCache.get(segKey(url,headers));
+    if(hit){res.writeHead(200,{'Content-Type':hit.ct,'Content-Length':hit.buf.length,'Accept-Ranges':'bytes'});return res.end()}
+    if(isM3u8(url,'')){res.writeHead(200,{'Content-Type':'application/vnd.apple.mpegurl'});return res.end()}
+    try{
+      const u2=new URL(url);const lib=u2.protocol==='https:'?https:http;
+      const hr=await new Promise((resolve,reject)=>{
+        const r=lib.request(u2,{method:'HEAD',agent:AGENTS[u2.protocol.slice(0,-1)],headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',Accept:'*/*',...headers}},resolve);
+        r.setTimeout(8000,()=>r.destroy(new Error('head timeout')));r.on('error',reject);r.end();
+      });
+      hr.resume();
+      const out={'Content-Type':hr.headers['content-type']||'video/mp2t','Accept-Ranges':'bytes'};
+      if(hr.headers['content-length'])out['Content-Length']=hr.headers['content-length'];
+      res.writeHead(hr.statusCode>=400?hr.statusCode:200,out);return res.end();
+    }catch(e){res.writeHead(200,{'Content-Type':'video/mp2t','Accept-Ranges':'bytes'});return res.end()}
+  }
   const t0=Date.now();
   if(!range){
     const hit=segCache.get(segKey(url,headers));
@@ -388,7 +423,7 @@ async function proxyFetch(res,url,headers,range,req){
   }
   if(isM3u8(url,'')&&!range){
     try{
-      const pl=await fetchPlaylist(url,headers);
+      const pl=await fetchPlaylist(url,headers,epKey);
       console.log('playlist',(Date.now()-t0)+'ms',pl.text.length+'B');
       return sendPlaylist(req||{headers:{}},res,pl.text);
     }catch(e){console.log('proxy playlist fail',(Date.now()-t0)+'ms',e.message);res.writeHead(502,{'Content-Type':'text/plain'});return res.end('upstream fail')}
@@ -449,7 +484,7 @@ const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}
     if(p.startsWith('/stream/')){
       const reg=playReg.get(p.slice(8));
       if(!reg)return json(res,404,{error:'expired'});
-      return await proxyFetch(res,reg.url,reg.headers,req.headers.range,req);
+      return await proxyFetch(res,reg.url,reg.headers,req.headers.range,req,reg.info?JSON.stringify(reg.info):null);
     }
 
     const vidM=p.match(/^\/videos\/([^/]+)\/stream(?:\.[a-z0-9]+)?$/i);
@@ -465,7 +500,7 @@ const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}
       }
       prefetchNext(info);
       const reg=await resolvePlay(info);
-      return await proxyFetch(res,reg.url,reg.headers,req.headers.range,req);
+      return await proxyFetch(res,reg.url,reg.headers,req.headers.range,req,JSON.stringify(info));
     }
     if(p==='/Users/admin'||p==='/Users/Me')
       return json(res,200,{Id:'admin',Name:USER,ServerId:'catvodemby',Policy:{IsAdministrator:true}});
@@ -524,7 +559,7 @@ const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}
         if(sid&&sid.startsWith('season-')){try{flag=unb64(sid.slice(7)).flag}catch{}}
         items=episodes(s,info.id,d,flag);
       }
-      if(showsM[2]==='Episodes'&&items.length)prefetchEpisode(unb64(items[0].Id.slice(2)));
+      if(showsM[2]==='Episodes'&&items.length)prefetchEps(items);
       return json(res,200,{Items:items,TotalRecordCount:items.length});
     }
     if(/^\/Items\/[^/]+\/Similar$/.test(p)||/^\/Users\/admin\/Items\/[^/]+\/Similar$/.test(p))
@@ -544,8 +579,8 @@ const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}
       try{reg=await Promise.race([resolvePlay(info),new Promise(r=>setTimeout(()=>r(null),700))])}catch(e){console.log('playbackinfo resolve fail',e.message)}
       const j={url:reg?reg.url:''};
       const tok=crypto.randomBytes(8).toString('hex');
-      if(!reg){resolvePlay(info).then(r=>playReg.set(tok,r)).catch(()=>{})}
-      if(reg)playReg.set(tok,reg);
+      if(!reg){resolvePlay(info).then(r=>playReg.set(tok,{...r,info})).catch(()=>{})}
+      if(reg)playReg.set(tok,{...reg,info});
       setTimeout(()=>playReg.delete(tok),3600000);
       return json(res,200,{MediaSources:[{Id:pbM[1],Name:'play',Protocol:'Http',Path:'/stream/'+tok,
         SupportsDirectPlay:true,SupportsDirectStream:true,DirectStreamUrl:'/videos/'+pbM[1]+'/stream',Container:/\.mp4/i.test(j.url)?'mp4':'m3u8'}],PlaySessionId:tok});
@@ -577,10 +612,12 @@ const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}
         // 分类封面后台预热（取分类内首片），不阻塞列表
         for(const it of items)resolvePic(it.Id).catch(()=>null);
         const lst=await siteList(s);
+        prefetchTitles(s,lst);
         items.push(...lst.map(v=>vodItem(s,v)));
       }else if(parent&&parent.startsWith('f-')){
         const info=unb64(parent.slice(2));const s=SITES.find(x=>x.src===info.s&&x.key===info.k);
         const j=await spider(s,'category',{id:info.tid,page:1});
+        prefetchTitles(s,j.list||[]);
         items=(j.list||[]).map(v=>vodItem(s,v));
       }else if(parent&&parent.startsWith('season-')){
         const info=unb64(parent.slice(7));const s=SITES.find(x=>x.src===info.s&&x.key===info.k);
@@ -621,7 +658,7 @@ const server=http.createServer(async(req,res)=>{try{req.socket.setNoDelay(true)}
       if(id.startsWith('v-')){const info=unb64(id.slice(2));const s=SITES.find(x=>x.src===info.s&&x.key===info.k);
         const d=await detailSafe(s,info.id);if(!d)return json(res,200,{Id:id,Name:'',Type:'Series',IsFolder:true,ChildCount:0,ImageTags:{Primary:imgTag(id)},BackdropImageTags:[imgTag('b'+id)]});
         const item=vodItem(s,{vod_id:info.id,...d});item.Overview=d.vod_content||'';
-        const _eps=episodes(s,info.id,d);if(_eps.length)prefetchEpisode(unb64(_eps[0].Id.slice(2)));
+        const _eps=episodes(s,info.id,d);if(_eps.length)prefetchEps(_eps);
         item.ChildCount=_eps.length;
         item.RecursiveItemCount=item.ChildCount;
         return json(res,200,item);}
