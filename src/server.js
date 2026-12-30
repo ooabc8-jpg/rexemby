@@ -654,7 +654,7 @@ function cachedDownload(rec) {
   delete downloadIndex[rec.id]; saveDownloadIndex(); return null;
 }
 async function serveDownloaded(req, res, rec, hit) {
-  setTimeout(() => scheduleNextPreload(rec), 6000);
+  setTimeout(() => scheduleNextPreload(rec), isAudiobookRec(rec) ? 300 : 6000);
   hit.lastAccess = Date.now(); downloadIndex[rec.id] = { ...downloadIndex[rec.id], lastAccess: hit.lastAccess }; saveDownloadIndex();
   const range = String(req.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
   let start = 0, end = hit.size - 1, status = 200;
@@ -1398,7 +1398,7 @@ async function detailItems(rec, userId, serverUrl, token) {
   }
   if (!children.length) return [];
   rec.childCount = children.length; saveRegistry();
-  return children.filter(x => x && (x.link || x.id)).map((raw, i) => {
+  const items = children.filter(x => x && (x.link || x.id)).map((raw, i) => {
     const merged = { ...raw, episode: raw.episode || raw.episodeNumber || i + 1, coverUrl: raw.coverUrl || raw.posterPath || detail?.coverUrl || detail?.posterPath || '' };
     const id = registerItem(rec.moduleId, rec.libraryId, merged, rec.id);
     registry[id].order = i;
@@ -1406,6 +1406,12 @@ async function detailItems(rec, userId, serverUrl, token) {
     registry[id].parentTitle = detail?.title || rec.raw?.title || '';
     return toEmbyItem(registry[id], userId, serverUrl, token);
   });
+  // 有声书章节列表打开就预取首章取址+首段，点播放直接命中
+  if (modules[rec.moduleId]?.metadata?.contentType === 'audiobook' && items.length) {
+    const first = registry[items[0].Id];
+    if (first) prefetchHead(first).catch(() => {});
+  }
+  return items;
 }
 async function searchItems(lib, keyword, userId, serverUrl, token) {
   const out = [];
@@ -1555,6 +1561,36 @@ async function findNextTrack(rec) {
   }
   return next;
 }
+function isAudiobookRec(rec) {
+  return !!rec && (modules[rec.moduleId]?.metadata?.contentType === 'audiobook'
+    || String(rec.libraryId || '').startsWith('lib-audio'));
+}
+// 首段缓存：预取下一章前 256KB，换章时先吐缓存再续拉剩余，上游首字节延迟不挡起播
+const headCache = new Map(); const headInflight = new Set();
+async function prefetchHead(rec) {
+  if (!rec || headInflight.has(rec.id)) return;
+  const hit = headCache.get(rec.id);
+  if (hit && Date.now() - hit.at < 15 * 60 * 1000) return;
+  headInflight.add(rec.id);
+  try {
+    const resolved = await resolveResource(rec, 'low');
+    let playUrl = String(resolved.url || '');
+    if (playUrl.startsWith('//')) playUrl = 'https:' + playUrl;
+    if (!/^https?:/i.test(playUrl) || /\.m3u8(?:\?|#|$)/i.test(playUrl)) return;
+    const up = await withTimeout(safeFetch(playUrl, {
+      headers: { ...(resolved.customHeaders || {}), range: 'bytes=0-262143' },
+      signal: AbortSignal.timeout(10000),
+    }), 10000, 'head prefetch');
+    if (!up.ok && up.status !== 206) return;
+    const buf = Buffer.from(await up.arrayBuffer());
+    if (!buf.length) return;
+    const cr = up.headers.get('content-range') || '';
+    const total = Number(cr.split('/')[1]) || (up.status === 200 ? buf.length : 0);
+    headCache.set(rec.id, { buf, total, url: playUrl, at: Date.now() });
+    while (headCache.size > 24) headCache.delete(headCache.keys().next().value);
+    console.log('[head-prefetch]', rec.id, clean(rec.raw?.title), buf.length + 'B');
+  } catch { /* 预取失败不影响播放 */ } finally { headInflight.delete(rec.id); }
+}
 function scheduleNextPreload(rec) {
   if (config.preloadNext === false || !rec || rec.entryId) return;
   if (preloadScheduled.has(rec.id)) return;
@@ -1568,7 +1604,14 @@ function scheduleNextPreload(rec) {
     preloadStats.last.unshift(record); preloadStats.last = preloadStats.last.slice(0, 10);
     savePreloadStats();
     console.log('[preload]', record.from, '->', record.next);
-    resolveResource(next, 'low').then(() => { record.ok = true; preloadedIds.add(next.id); savePreloadStats(); }).catch(() => { record.ok = false; savePreloadStats(); });
+    resolveResource(next, 'low').then(async () => {
+      record.ok = true; preloadedIds.add(next.id); savePreloadStats();
+      if (isAudiobookRec(rec)) {
+        await prefetchHead(next);
+        const next2 = pickNextTrack(next);
+        if (next2) { resolveResource(next2, 'low').then(() => prefetchHead(next2)).catch(() => {}); }
+      }
+    }).catch(() => { record.ok = false; savePreloadStats(); });
   }).catch(() => preloadScheduled.delete(rec.id));
 }
 const MIME = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/opus', wav: 'audio/wav', ape: 'audio/ape', mgg: 'audio/ogg', mp4: 'audio/mp4' };
@@ -1576,6 +1619,35 @@ const MIME = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'au
 async function streamResource(req, res, rec) {
   const downloaded = downloadCfg().enabled !== false ? cachedDownload(rec) : null;
   if (downloaded) return serveDownloaded(req, res, rec, downloaded);
+  // 首段缓存命中（Range 从 0 起或无 Range）：立即吐缓存，剩余部分后台续拉拼接
+  const head = headCache.get(rec.id);
+  const rangeM = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+  if (head && Date.now() - head.at < 15 * 60 * 1000 && (!rangeM || Number(rangeM[1]) === 0)) {
+    const wantEnd = rangeM && rangeM[2] ? Number(rangeM[2]) : (head.total ? head.total - 1 : head.buf.length - 1);
+    const container = containerOf(head.url);
+    const out = { 'content-type': MIME[container] || 'audio/mpeg', 'accept-ranges': 'bytes' };
+    if (head.total) { out['content-range'] = `bytes 0-${wantEnd}/${head.total}`; out['content-length'] = wantEnd + 1; }
+    res.writeHead(head.total ? 206 : 200, out);
+    setTimeout(() => scheduleNextPreload(rec), isAudiobookRec(rec) ? 300 : 6000);
+    console.log('[stream]', rec.id, 'range=' + (req.headers.range || '-'), 'head-cache-hit', head.buf.length + 'B');
+    if (wantEnd < head.buf.length) return res.end(head.buf.subarray(0, wantEnd + 1));
+    res.write(head.buf);
+    if (head.total && head.buf.length >= head.total) return res.end();
+    try {
+      const resolved = await resolveResource(rec);
+      let playUrl = String(resolved.url || '');
+      if (playUrl.startsWith('//')) playUrl = 'https:' + playUrl;
+      const ac2 = new AbortController(); req.on('close', () => ac2.abort());
+      const up = await safeFetch(playUrl, { headers: { ...(resolved.customHeaders || {}), range: `bytes=${head.buf.length}-${wantEnd}` }, signal: ac2.signal });
+      if (up.body) {
+        const reader = up.body.getReader();
+        for (;;) { const { done, value } = await reader.read(); if (done) break;
+          if (!res.write(Buffer.from(value))) await new Promise(r => { res.once('drain', r); res.once('close', r); });
+          if (res.destroyed || res.writableEnded) break; }
+      }
+    } catch { /* 客户端断开或上游失败，已吐首段 */ }
+    return res.end();
+  }
   const t0 = Date.now();
   let resolved;
   try { resolved = await resolveResource(rec); }
@@ -1608,7 +1680,7 @@ async function streamResource(req, res, rec) {
   out['content-type'] = /\.(flac|mp3|m4a|aac|ogg|opus|wav|ape|mgg|mp4)(?:\?|#|$)/i.test(playUrl) ? (MIME[container] || upType || 'audio/mpeg') : (upType || MIME[container] || 'audio/mpeg');
   if (!out['accept-ranges']) out['accept-ranges'] = 'bytes';
   res.writeHead(upstream.status, out);
-  setTimeout(() => scheduleNextPreload(rec), 6000);
+  setTimeout(() => scheduleNextPreload(rec), isAudiobookRec(rec) ? 300 : 6000);
   console.log('[stream]', rec.id, 'range=' + (req.headers.range || '-'), 'status=' + upstream.status, 'first-byte-headers ' + (Date.now() - t0) + 'ms');
   if (upstream.body) {
     const reader = upstream.body.getReader();
@@ -3455,6 +3527,7 @@ async function absApi(req, res, url, pathname) {
     const absLib = absCanonicalLib(rec);
     const t0 = Date.now();
     const chapters = await absChaptersFast(rec);
+    if (chapters.length) prefetchHead(chapters[0]).catch(() => {});
     console.log('[abs-detail]', rec.id, absLib.id, 'chapters', chapters.length, (Date.now() - t0) + 'ms');
     return sendJson(res, 200, absItem(rec, absLib, user.id, true, chapters));
   }
