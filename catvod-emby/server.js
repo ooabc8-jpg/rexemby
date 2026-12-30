@@ -6,7 +6,7 @@ const PORT=8098,USER='admin';
 let PASS=process.env.ADMIN_PASSWORD||'change-me';
 try{PASS=fs.readFileSync(path.join(DATA,'password.txt'),'utf8').trim()||PASS}catch{}
 const TOKEN=crypto.createHash('sha256').update(USER+PASS).digest('hex').slice(0,32);
-const SITES=JSON.parse(fs.readFileSync(path.join(ROOT,'sites.json'),'utf8')); // [{src,key,name}]
+let SITES=JSON.parse(fs.readFileSync(path.join(ROOT,'sites.json'),'utf8')); // [{src,key,name}]
 const BASE={1:'http://127.0.0.1:9988',2:'http://127.0.0.1:2333'};
 const cache=new Map(),pics=new Map(),playReg=new Map(),playCache=new Map();
 let userdata={favorites:{},playlists:{}};
@@ -17,15 +17,96 @@ const unb64=s=>JSON.parse(Buffer.from(s,'base64url').toString());
 const cleanName=n=>n.replace(/^[^\w\u4e00-\u9fff]+/,'').trim();
 const imgTag=s=>'v2'+crypto.createHash('md5').update(String(s)).digest('hex').slice(0,10);
 const normPic=p=>{if(!p)return null;p=String(p).trim();if(p.startsWith('//'))p='https:'+p;return /^https?:\/\//i.test(p)?p:null};
+const children={},restarting=new Set();
 function startChild(src){
   const dir=path.join(ROOT,'src'+src);
   const p=spawn(process.execPath,[path.join(ROOT,'runner.js'),dir],{cwd:dir,env:{...process.env,NODE_PATH:dir},stdio:['ignore','pipe','pipe']});
+  children[src]=p;
   const log=fs.createWriteStream(path.join(DATA,'src'+src+'.log'),{flags:'a'});
   p.stdout.pipe(log);p.stderr.pipe(log);
-  p.on('exit',c=>{console.log('src'+src+' exit',c);setTimeout(()=>startChild(src),5000)});
+  p.on('exit',c=>{console.log('src'+src+' exit',c);if(!restarting.has(src))setTimeout(()=>startChild(src),5000)});
   return p;
 }
 startChild(1);startChild(2);
+// ---- 自动更新源：启动时+每6小时查 md5，变了才换包重启子进程，失败保留旧版 ----
+const SOURCES={1:'https://raw.githubusercontent.com/Darklessing/catvod/refs/heads/main/luyett/index.js.md5',
+  2:'https://raw.githubusercontent.com/woleigedouer/CatPawOpen/main/dist/index.js.md5'};
+const md5File=path.join(DATA,'source-md5.json');
+const fileMd5=f=>crypto.createHash('md5').update(fs.readFileSync(f)).digest('hex');
+async function waitConfig(src,timeout=90000){
+  const t0=Date.now();
+  while(Date.now()-t0<timeout){
+    try{const r=await fetch(BASE[src]+'/config',{signal:AbortSignal.timeout(5000)});
+      if(r.ok){const j=await r.json();if(j&&j.video&&Array.isArray(j.video.sites))return j.video.sites;}}catch{}
+    await new Promise(r=>setTimeout(r,3000));
+  }
+  return null;
+}
+const EXCLUDE=/网盘|盘搜|搜索|音频|直播|推送|豆瓣|配置|alist|看球|TG搜|玩偶|蜗牛|观影|聚影|123社区|我的/i;
+async function rescreen(){cache.clear();
+  const all=[];
+  for(const src of[1,2]){const sites=await waitConfig(src,30000);if(sites)for(const s of sites)all.push({src,key:(s.api||'').split('/')[2]||s.key,name:s.name});}
+  if(all.length<40)return false;
+  const seen=new Set(),cand=[];
+  for(const s of all){const n=cleanName(s.name||'');if(!n||seen.has(n)||EXCLUDE.test(s.name))continue;seen.add(n);cand.push(s);}
+  const ok=[];let i=0;
+  async function worker(){while(i<cand.length){const s=cand[i++];
+    try{const list=await siteList(s);if(list&&list.length)ok.push(s);}catch{}}}
+  await Promise.all(Array.from({length:6},worker));
+  ok.sort((a,b)=>a.src-b.src);
+  if(ok.length<20){console.log('[update] rescreen only',ok.length,'keep old sites');return false;}
+  SITES=ok;cache.clear();
+  fs.writeFileSync(path.join(ROOT,'sites.json'),JSON.stringify(ok,null,1));
+  console.log('[update] rescreen sites',ok.length);
+  return true;
+}
+let updating=false;
+async function checkUpdate(){
+  if(updating)return;updating=true;
+  try{
+    let state={};try{state=JSON.parse(fs.readFileSync(md5File,'utf8'))}catch{}
+    let changed=false;
+    for(const src of[1,2]){
+      const idx=path.join(ROOT,'src'+src,'index.js');
+      const cur=state[src]||fileMd5(idx);
+      let remote;
+      try{remote=(await(await fetch(SOURCES[src],{signal:AbortSignal.timeout(20000)})).text()).trim().split(/\s+/)[0].toLowerCase();}
+      catch(e){console.log('[update] src'+src,'md5 fetch fail',e.message);continue;}
+      if(!/^[a-f0-9]{32}$/.test(remote)||remote===cur){state[src]=cur;continue;}
+      console.log('[update] src'+src,'new md5',remote);
+      const tmp=idx+'.new';
+      try{
+        const buf=Buffer.from(await(await fetch(SOURCES[src].replace(/\.md5$/,''),{signal:AbortSignal.timeout(120000)})).arrayBuffer());
+        if(crypto.createHash('md5').update(buf).digest('hex')!==remote)throw new Error('md5 mismatch');
+        fs.writeFileSync(tmp,buf);
+        restarting.add(src);
+        const old=children[src];if(old)old.kill('SIGTERM');
+        await new Promise(r=>setTimeout(r,3000));
+        fs.copyFileSync(idx,idx+'.bak');
+        fs.renameSync(tmp,idx);
+        startChild(src);
+        const sites=await waitConfig(src);
+        if(!sites)throw new Error('new pkg no config');
+        restarting.delete(src);
+        state[src]=remote;changed=true;state.rescreenPending=true;
+        console.log('[update] src'+src,'updated, sites in pkg',sites.length);
+      }catch(e){
+        console.log('[update] src'+src,'update fail, rollback',e.message);
+        try{fs.unlinkSync(tmp)}catch{}
+        if(fs.existsSync(idx+'.bak')&&fileMd5(idx)!==cur){fs.copyFileSync(idx+'.bak',idx);}
+        const p=children[src];if(p)p.kill('SIGTERM');
+        await new Promise(r=>setTimeout(r,2000));
+        startChild(src);restarting.delete(src);
+        state[src]=cur;
+      }
+    }
+    fs.writeFileSync(md5File,JSON.stringify(state));
+    if(changed||state.rescreenPending){if(await rescreen()){delete state.rescreenPending;fs.writeFileSync(md5File,JSON.stringify(state));}}
+  }catch(e){console.log('[update] error',e.message)}
+  updating=false;
+}
+setTimeout(checkUpdate,15000);
+setInterval(checkUpdate,6*3600*1000);
 async function spider(site,act,body,timeout=30000){
   const k=site.src+site.key+act+JSON.stringify(body);
   if(act!=='play'&&cache.has(k)&&Date.now()-cache.get(k).t<600000)return cache.get(k).v;
