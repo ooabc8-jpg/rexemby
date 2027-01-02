@@ -1,0 +1,7 @@
+deps/
+build-manual/
+signing/
+local.properties
+*.apk
+*.log
+.tmp/
