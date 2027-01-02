@@ -3335,6 +3335,13 @@ async function absApi(req, res, url, pathname) {
     return sendJson(res, 200, { user: absUser(user), userDefaultLibraryId: ABS_LIBS[0].id, serverSettings: absServerSettings, ereaderDevices: [], Source: 'local' });
   }
   if (pathname === '/logout') return sendJson(res, 200, { ok: true });
+  // ABS_COVER_NOAUTH 本地补丁10：锁屏/系统播放器取封面不带 token（Rex/3 CFNetwork 裸请求），
+  // 原走 absAuth 全 401，锁屏封面空白。封面只是公开图片，免鉴权（同影视8098封面先例）；文件/播放仍需 token。
+  if ((m = pathname.match(/^\/api\/items\/([^/]+)\/cover$/)) && (req.method === 'GET' || req.method === 'HEAD')) {
+    const rec = registry[m[1]];
+    const poster = rec ? (posterOf(rec.raw || {}) || moduleIcon(rec.moduleId)) : '';
+    return serveCover(req, res, m[1], poster, rec?.raw?.title);
+  }
   // 封面/文件允许 ?token=（absAuth 已支持）
   const user = absAuth(req, url);
   if (!user) return sendJson(res, 401, 'Unauthorized');
