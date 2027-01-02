@@ -25,11 +25,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+// Live UI layout/function inspired by AngelLive tvOS (platform sidebar, room cards,
+// favorites/history/search); no AngelLive code or assets copied.
 public class MainActivity extends Activity {
     private static final int BG = 0xFF101418;
     private static final int CARD = 0xFF1C232B;
@@ -62,6 +67,8 @@ public class MainActivity extends Activity {
     private final List<Screen> stack = new ArrayList<>();
     private TextView titleView;
     private Button btnFilm, btnLive;
+    private LinearLayout sidebar;
+    private ScrollView sidebarScroll;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -219,6 +226,8 @@ public class MainActivity extends Activity {
         btnFilm = tvButton("影视");
         btnLive = tvButton("直播");
         Button btnSearch = tvButton("搜索");
+        Button btnFav = tvButton("收藏");
+        Button btnHistory = tvButton("历史");
         Button btnSettings = tvButton("设置");
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -226,6 +235,8 @@ public class MainActivity extends Activity {
         bar.addView(btnFilm, blp);
         bar.addView(btnLive, blp);
         bar.addView(btnSearch, blp);
+        bar.addView(btnFav, blp);
+        bar.addView(btnHistory, blp);
         bar.addView(btnSettings, blp);
         titleView = new TextView(this);
         titleView.setTextSize(20);
@@ -254,7 +265,19 @@ public class MainActivity extends Activity {
                 onItemClicked(adapter.items.get(pos));
             }
         });
-        col.addView(grid, new LinearLayout.LayoutParams(
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        sidebar = new LinearLayout(this);
+        sidebar.setOrientation(LinearLayout.VERTICAL);
+        sidebar.setPadding(dp(20), dp(10), dp(6), dp(20));
+        sidebarScroll = new ScrollView(this);
+        sidebarScroll.addView(sidebar);
+        sidebarScroll.setVisibility(View.GONE);
+        body.addView(sidebarScroll, new LinearLayout.LayoutParams(dp(230),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        body.addView(grid, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        col.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col);
 
@@ -270,6 +293,19 @@ public class MainActivity extends Activity {
         btnSettings.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showSetup(); }
         });
+        btnFav.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showStored("收藏主播", "favLive"); }
+        });
+        btnHistory.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showStored("观看历史", "histLive"); }
+        });
+        grid.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
+                if (!liveMode) return false;
+                toggleFav(adapter.items.get(pos));
+                return true;
+            }
+        });
         loadViews(liveFirst);
         (liveFirst ? btnLive : btnFilm).requestFocus();
     }
@@ -283,7 +319,13 @@ public class MainActivity extends Activity {
         titleView.setText(s.title);
         grid.setNumColumns(s.live ? 4 : 6);
         adapter.setItems(s.items, s.client, s.live);
-        setStatus(s.items.isEmpty() ? "这里是空的" : "共 " + s.items.size() + " 个，返回键回上一级");
+        boolean liveRoot = s.live && stack.size() <= 1;
+        if (sidebarScroll != null) {
+            sidebarScroll.setVisibility(liveRoot ? View.VISIBLE : View.GONE);
+            if (liveRoot) buildSidebar(s.items);
+        }
+        setStatus(s.items.isEmpty() ? "这里是空的"
+                : (liveRoot ? "左侧选平台 · 长按房间收藏 · 共 " : "共 ") + s.items.size() + " 个，返回键回上一级");
         if (!s.items.isEmpty()) grid.setSelection(0);
     }
 
@@ -340,6 +382,100 @@ public class MainActivity extends Activity {
             List<EmbyClient.Item> siblings = adapter.items;
             play(item, siblings, client, live);
         }
+    }
+
+    // ---------- live: sidebar / favorites / history ----------
+    private void buildSidebar(List<EmbyClient.Item> platforms) {
+        sidebar.removeAllViews();
+        TextView h = new TextView(this);
+        h.setText("直播平台");
+        h.setTextSize(19);
+        h.setTextColor(MUTED);
+        h.setPadding(dp(10), 0, 0, dp(10));
+        sidebar.addView(h);
+        for (final EmbyClient.Item pf : platforms) {
+            if (!pf.isFolder) continue;
+            Button b = tvButton(pf.name);
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            sidebar.addView(b, lp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    loadAsync(pf.name, live, true, new Loader() {
+                        @Override public List<EmbyClient.Item> load() throws Exception {
+                            return live.children(pf.id);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private List<EmbyClient.Item> storedItems(String key) {
+        List<EmbyClient.Item> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(key, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                EmbyClient.Item it = new EmbyClient.Item();
+                it.id = o.optString("id");
+                it.name = o.optString("name");
+                it.overview = o.optString("overview");
+                it.type = "Movie";
+                if (!it.id.isEmpty()) out.add(it);
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private void saveStored(String key, List<EmbyClient.Item> items) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (EmbyClient.Item it : items) {
+                JSONObject o = new JSONObject();
+                o.put("id", it.id);
+                o.put("name", it.name);
+                o.put("overview", it.overview == null ? "" : it.overview);
+                arr.put(o);
+            }
+            prefs.edit().putString(key, arr.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void toggleFav(EmbyClient.Item item) {
+        if (item.isFolder) return;
+        List<EmbyClient.Item> favs = storedItems("favLive");
+        for (int i = 0; i < favs.size(); i++) {
+            if (favs.get(i).id.equals(item.id)) {
+                favs.remove(i);
+                saveStored("favLive", favs);
+                Toast.makeText(this, "已取消收藏", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+        favs.add(0, item);
+        saveStored("favLive", favs);
+        Toast.makeText(this, "已收藏，长按可取消", Toast.LENGTH_SHORT).show();
+    }
+
+    private void showStored(String title, String key) {
+        stack.clear();
+        List<EmbyClient.Item> items = storedItems(key);
+        showScreen(new Screen(title, items, live, true), true);
+        if (items.isEmpty()) setStatus(title + "是空的（直播房间长按收藏）");
+        else grid.requestFocus();
+    }
+
+    private void recordHistory(EmbyClient.Item item) {
+        List<EmbyClient.Item> hist = storedItems("histLive");
+        for (int i = hist.size() - 1; i >= 0; i--) {
+            if (hist.get(i).id.equals(item.id)) hist.remove(i);
+        }
+        hist.add(0, item);
+        while (hist.size() > 50) hist.remove(hist.size() - 1);
+        saveStored("histLive", hist);
     }
 
     // ---------- detail (lines + episodes) ----------
@@ -495,7 +631,7 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(40), dp(28), dp(40), dp(28));
         TextView t = new TextView(this);
-        t.setText("搜索影视");
+        t.setText("搜索");
         t.setTextSize(30);
         t.setTextColor(TEXT);
         t.setTypeface(Typeface.DEFAULT_BOLD);
@@ -512,16 +648,29 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         glp.leftMargin = dp(14);
         row.addView(go, glp);
+        final Button modeBtn = tvButton("影视");
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.leftMargin = dp(14);
+        row.addView(modeBtn, mlp);
         col.addView(row);
+        final boolean[] searchLive = {false};
+        modeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                searchLive[0] = !searchLive[0];
+                modeBtn.setText(searchLive[0] ? "直播" : "影视");
+                input.setHint(searchLive[0] ? "主播或房间名" : "片名");
+            }
+        });
 
         final TextView hint = new TextView(this);
-        hint.setText("多个站一起搜，可能要等十几秒");
+        hint.setText("影视多站一起搜；直播搜主播/房间，可能要等十几秒");
         hint.setTextSize(16);
         hint.setTextColor(MUTED);
         col.addView(hint);
 
         final GridView resultGrid = new GridView(this);
-        resultGrid.setNumColumns(6);
+        resultGrid.setNumColumns(4);
         resultGrid.setHorizontalSpacing(dp(16));
         resultGrid.setVerticalSpacing(dp(16));
         resultGrid.setSelector(android.R.color.transparent);
@@ -530,10 +679,14 @@ public class MainActivity extends Activity {
         resultGrid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
                 EmbyClient.Item item = resultAdapter.items.get(pos);
-                current = film;
-                liveMode = false;
-                if ("Series".equals(item.type)) showDetail(item, film);
-                else play(item, resultAdapter.items, film, false);
+                if (resultAdapter.live) {
+                    current = live; liveMode = true;
+                    play(item, resultAdapter.items, live, true);
+                } else {
+                    current = film; liveMode = false;
+                    if ("Series".equals(item.type)) showDetail(item, film);
+                    else play(item, resultAdapter.items, film, false);
+                }
             }
         });
         col.addView(resultGrid, new LinearLayout.LayoutParams(
@@ -550,10 +703,10 @@ public class MainActivity extends Activity {
                 io.execute(new Runnable() {
                     @Override public void run() {
                         try {
-                            final List<EmbyClient.Item> items = film.search(term);
+                            final List<EmbyClient.Item> items = searchLive[0] ? live.search(term) : film.search(term);
                             main.post(new Runnable() {
                                 @Override public void run() {
-                                    resultAdapter.setItems(items, film, false);
+                                    resultAdapter.setItems(items, searchLive[0] ? live : film, searchLive[0]);
                                     hint.setText(items.isEmpty() ? "没搜到" : "共 " + items.size() + " 个结果");
                                     if (!items.isEmpty()) resultGrid.requestFocus();
                                 }
@@ -573,6 +726,7 @@ public class MainActivity extends Activity {
     // ---------- play ----------
     private void play(EmbyClient.Item item, List<EmbyClient.Item> siblings,
                       EmbyClient client, boolean live) {
+        if (live) recordHistory(item);
         Intent i = new Intent(this, PlayerActivity.class);
         i.putExtra("host", prefs.getString("host", ""));
         i.putExtra("port", live ? 8099 : 8098);
@@ -584,6 +738,7 @@ public class MainActivity extends Activity {
         i.putExtra("live", live);
         ArrayList<String> ids = new ArrayList<>();
         ArrayList<String> names = new ArrayList<>();
+        ArrayList<String> overs = new ArrayList<>();
         int index = 0;
         for (int k = 0; k < siblings.size(); k++) {
             EmbyClient.Item s = siblings.get(k);
@@ -591,10 +746,12 @@ public class MainActivity extends Activity {
             if (s.id.equals(item.id)) index = ids.size();
             ids.add(s.id);
             names.add(s.name);
+            overs.add(s.overview == null ? "" : s.overview);
         }
         if (ids.isEmpty()) { ids.add(item.id); names.add(item.name); index = 0; }
         i.putStringArrayListExtra("ids", ids);
         i.putStringArrayListExtra("names", names);
+        i.putStringArrayListExtra("overs", overs);
         i.putExtra("index", index);
         startActivity(i);
     }
@@ -669,7 +826,21 @@ public class MainActivity extends Activity {
             int imgH = live ? dp(150) : dp(230);
             img.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, imgH));
-            label.setText(item.name);
+            if (live && !item.isFolder) {
+                String name = item.name == null ? "" : item.name;
+                String streamer = "", title = name;
+                int sep = name.indexOf(" · ");
+                if (sep > 0) { streamer = name.substring(0, sep); title = name.substring(sep + 3); }
+                String pop = "";
+                if (item.overview != null && item.overview.startsWith("人气 ")) {
+                    int end = item.overview.indexOf(" · ");
+                    pop = end > 0 ? item.overview.substring(0, end) : item.overview;
+                }
+                label.setText(title + (streamer.isEmpty() ? "" : "\n" + streamer)
+                        + (pop.isEmpty() ? "" : "  ·  " + pop));
+            } else {
+                label.setText(item.name);
+            }
             if (client != null) ImageLoader.get().load(client.coverUrl(item.id), img);
             return cell;
         }

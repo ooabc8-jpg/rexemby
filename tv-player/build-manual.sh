@@ -44,7 +44,7 @@ for z in "$WORK"/res/*.zip; do RES_ARGS="$RES_ARGS -R $z"; done
   --java "$WORK/gen" \
   --extra-packages "$PKGS" \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 1 --version-name 1.0 \
+  --version-code 2 --version-name 1.1 \
   --auto-add-overlay \
   $RES_ARGS
 

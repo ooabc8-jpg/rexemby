@@ -28,7 +28,7 @@ public class PlayerActivity extends Activity {
     private PlayerView playerView;
     private TextView overlay;
     private EmbyClient client;
-    private ArrayList<String> ids, names;
+    private ArrayList<String> ids, names, overs;
     private int index;
     private boolean live;
     private boolean retried;
@@ -48,6 +48,7 @@ public class PlayerActivity extends Activity {
         live = getIntent().getBooleanExtra("live", false);
         ids = getIntent().getStringArrayListExtra("ids");
         names = getIntent().getStringArrayListExtra("names");
+        overs = getIntent().getStringArrayListExtra("overs");
         index = getIntent().getIntExtra("index", 0);
         client = new EmbyClient(host, port, user, pass == null ? "" : pass);
 
@@ -120,7 +121,8 @@ public class PlayerActivity extends Activity {
                             String hint = live
                                     ? "上下键换台 · 确定键暂停/播放"
                                     : "左右键快退/快进10秒 · 上下键上/下一集 · 确定键暂停/播放";
-                            showOverlay(name + "\n" + hint);
+                            String over = overs != null && index < overs.size() ? overs.get(index) : "";
+                            showOverlay(name + (over.isEmpty() ? "" : "\n" + over) + "\n" + hint);
                         }
                     });
                 } catch (final Exception e) {
